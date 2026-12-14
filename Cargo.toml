@@ -1,0 +1,22 @@
+[package]
+name = "kcompanion"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Polyphonic analog-style synthesizer played from a MIDI keyboard, a node of the recorder"
+
+[dependencies]
+anyhow = "1.0"
+dsp = { git = "https://github.com/sybir6502/recorder", features = ["serde"] }
+jack = "0.14.0"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+assert_no_alloc = "1.1.2"
+serde_json = "1"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+debug = 1

@@ -1,0 +1,255 @@
+//! The synth driven by MIDI messages, rendered offline inside `assert_no_alloc`.
+
+use assert_no_alloc::assert_no_alloc;
+use dsp::synth::Wave;
+
+use crate::midi::{MidiMessage, cc};
+use crate::patch::{FilterKind, OscPatch, Patch};
+use crate::synth::{NoteStack, Synth};
+
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
+const FS: u32 = 48_000;
+
+/// A sine on oscillator 1 through an open filter: the output is easy to measure.
+fn sine_patch() -> Patch {
+    let mut p = Patch {
+        osc: [
+            OscPatch {
+                wave: Wave::Sine,
+                level: 1.0,
+                ..OscPatch::default()
+            },
+            OscPatch::default(),
+            OscPatch::default(),
+        ],
+        drift_cents: 0.0,
+        velocity: 0.0,
+        volume: 1.0,
+        ..Patch::default()
+    };
+    p.filter.kind = FilterKind::LowPass;
+    p.filter.cutoff_hz = 20_000.0;
+    p.filter.env_octaves = 0.0;
+    p.filter.key_track = 0.0;
+    p.filter.velocity_octaves = 0.0;
+    p.amp_env.sustain = 1.0;
+    p
+}
+
+fn on(note: u8) -> MidiMessage {
+    MidiMessage::NoteOn {
+        note,
+        velocity: 127,
+    }
+}
+
+fn off(note: u8) -> MidiMessage {
+    MidiMessage::NoteOff { note }
+}
+
+fn cc(controller: u8, value: u8) -> MidiMessage {
+    MidiMessage::Control { controller, value }
+}
+
+/// `seconds` of output, in 64-sample blocks.
+fn render(s: &mut Synth, seconds: f32) -> Vec<f32> {
+    let mut out = vec![0.0; (seconds * FS as f32) as usize];
+    assert_no_alloc(|| out.chunks_mut(64).for_each(|b| s.render(b)));
+    out
+}
+
+/// Frequency from zero crossings.
+fn pitch(x: &[f32]) -> f32 {
+    let ups = x.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+    ups as f32 * FS as f32 / x.len() as f32
+}
+
+fn rms(x: &[f32]) -> f32 {
+    (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
+}
+
+fn near(a: f32, b: f32, tol: f32) -> bool {
+    (a - b).abs() <= tol
+}
+
+#[test]
+fn a_key_plays_its_pitch_and_stops_after_release() {
+    let mut s = Synth::new(FS);
+    s.set_patch(&sine_patch());
+    assert_no_alloc(|| s.handle(on(69)));
+    let y = render(&mut s, 1.0);
+    assert!(near(pitch(&y[4800..]), 440.0, 3.0), "{}", pitch(&y[4800..]));
+    assert!(near(rms(&y[4800..]), 0.707, 0.02), "{}", rms(&y[4800..]));
+    s.handle(off(69));
+    let tail = render(&mut s, 1.0);
+    assert!(!s.is_active());
+    assert!(rms(&tail[FS as usize / 2..]) == 0.0);
+}
+
+#[test]
+fn oscillator_tuning_and_bend() {
+    let mut p = sine_patch();
+    p.osc[0].octave = -1;
+    p.osc[0].semitones = 7;
+    let mut s = Synth::new(FS);
+    s.set_patch(&p);
+    s.handle(on(69));
+    // An octave down and a fifth up: 440 · 2^(−5/12) ≈ 329.6 Hz.
+    let y = render(&mut s, 1.0);
+    assert!(near(pitch(&y[4800..]), 329.6, 3.0), "{}", pitch(&y[4800..]));
+    s.handle(MidiMessage::PitchBend(8191));
+    let y = render(&mut s, 1.0);
+    // Two semitones up.
+    assert!(near(pitch(&y[4800..]), 370.0, 3.0), "{}", pitch(&y[4800..]));
+}
+
+#[test]
+fn mono_legato_returns_to_the_held_key() {
+    let mut s = Synth::new(FS);
+    s.set_patch(&sine_patch());
+    s.handle(on(57));
+    render(&mut s, 0.5);
+    s.handle(on(69));
+    let y = render(&mut s, 0.5);
+    assert!(near(pitch(&y[4800..]), 440.0, 3.0));
+    // No new attack: the level stays up across the change.
+    assert!(y[..480].iter().map(|v| v.abs()).fold(0.0, f32::max) > 0.9);
+    s.handle(off(69));
+    let y = render(&mut s, 0.5);
+    assert!(near(pitch(&y[4800..]), 220.0, 3.0), "{}", pitch(&y[4800..]));
+    // Releasing a key that is not sounding changes nothing.
+    s.handle(on(60));
+    s.handle(off(57));
+    let y = render(&mut s, 0.5);
+    assert!(near(pitch(&y[4800..]), 261.6, 3.0));
+    s.handle(off(60));
+    render(&mut s, 1.0);
+    assert!(!s.is_active());
+}
+
+#[test]
+fn sustain_pedal_holds_until_lifted() {
+    let mut s = Synth::new(FS);
+    s.set_patch(&sine_patch());
+    s.handle(cc(cc::SUSTAIN, 127));
+    s.handle(on(60));
+    s.handle(off(60));
+    let y = render(&mut s, 1.0);
+    assert!(s.is_active() && rms(&y[FS as usize / 2..]) > 0.5);
+    s.handle(cc(cc::SUSTAIN, 0));
+    render(&mut s, 1.0);
+    assert!(!s.is_active());
+    // All sound off silences at once, even with the key held.
+    s.handle(on(60));
+    render(&mut s, 0.1);
+    s.handle(cc(cc::ALL_SOUND_OFF, 0));
+    render(&mut s, 0.01);
+    assert!(!s.is_active());
+}
+
+#[test]
+fn soft_keys_are_quieter_and_darker() {
+    let level = |velocity: u8, sensitivity: f32| {
+        let mut p = sine_patch();
+        p.velocity = sensitivity;
+        let mut s = Synth::new(FS);
+        s.set_patch(&p);
+        s.handle(MidiMessage::NoteOn { note: 69, velocity });
+        rms(&render(&mut s, 0.5)[4800..])
+    };
+    assert!(near(level(127, 1.0), level(127, 0.0), 0.01));
+    assert!(near(level(64, 1.0) / level(127, 1.0), 64.0 / 127.0, 0.02));
+    assert!(near(level(1, 0.0), level(127, 0.0), 0.01));
+}
+
+#[test]
+fn the_default_patch_sounds_and_stays_in_range() {
+    // Every feature at once, with extreme knobs: must stay finite and bounded.
+    let mut p = Patch::default();
+    p.osc[2] = OscPatch {
+        wave: Wave::Pulse,
+        level: 1.0,
+        octave: 3,
+        ..OscPatch::default()
+    };
+    p.sync = true;
+    p.fm = 1.0;
+    p.sub_level = 1.0;
+    p.noise_level = 1.0;
+    p.filter.resonance = 1.0;
+    p.filter.lfo_octaves = 4.0;
+    p.lfo_pitch_cents = 1200.0;
+    p.lfo_width = 0.45;
+    p.glide_s = 0.2;
+    p.volume = 1.0;
+    for kind in [
+        FilterKind::Ladder24,
+        FilterKind::Ladder12,
+        FilterKind::LowPass,
+        FilterKind::BandPass,
+        FilterKind::HighPass,
+        FilterKind::Notch,
+    ] {
+        p.filter.kind = kind;
+        let mut s = Synth::new(FS);
+        s.set_patch(&p);
+        for note in [0, 36, 60, 96, 127] {
+            s.handle(on(note));
+            let y = render(&mut s, 0.2);
+            assert!(
+                y.iter().all(|v| v.is_finite() && v.abs() < 20.0),
+                "{kind:?} {note}"
+            );
+            s.handle(off(note));
+        }
+    }
+    let mut s = Synth::new(FS);
+    s.handle(on(48));
+    assert!(rms(&render(&mut s, 0.5)) > 0.01);
+}
+
+#[test]
+fn bad_patch_values_are_clamped() {
+    let mut p = Patch::default();
+    p.osc[0].level = f32::NAN;
+    p.osc[1].octave = 9;
+    p.filter.cutoff_hz = -5.0;
+    p.glide_s = f32::INFINITY;
+    p.sub_octaves = 0;
+    let c = p.clamped();
+    assert_eq!(c.osc[0].level, OscPatch::default().level);
+    assert_eq!(c.osc[1].octave, 3);
+    assert_eq!(c.filter.cutoff_hz, 20.0);
+    assert_eq!(c.glide_s, Patch::default().glide_s);
+    assert_eq!(c.sub_octaves, 1);
+    // A patch survives a round trip through JSON (presets).
+    let json = serde_json::to_string(&Patch::default()).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Patch>(&json).unwrap(),
+        Patch::default()
+    );
+    assert_eq!(
+        serde_json::from_str::<Patch>("{}").unwrap(),
+        Patch::default()
+    );
+}
+
+#[test]
+fn note_stack_keeps_order_and_bounds() {
+    let mut n = NoteStack::default();
+    assert_eq!(n.top(), None);
+    n.push(60);
+    n.push(64);
+    n.push(60);
+    assert_eq!(n.top(), Some(60));
+    assert!(n.remove(60));
+    assert_eq!(n.top(), Some(64));
+    assert!(!n.remove(60));
+    for k in 0..40 {
+        n.push(k);
+    }
+    assert_eq!(n.top(), Some(39));
+    assert!(!n.remove(64), "the oldest are forgotten");
+}
