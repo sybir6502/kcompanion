@@ -405,17 +405,18 @@ fn engine_applies_commands_and_events_on_their_sample() {
     use crate::engine::{Command, engine};
     let (mut e, mut remote) = engine(FS, &sine_patch());
     let mut out = vec![1.0; 256];
+    let mut right = vec![1.0; 256];
     // A note from the window, then one from the hardware at sample 100.
     assert!(remote.send(Command::Midi(on(45))));
     let note_on = [0x90u8, 69, 127];
-    assert_no_alloc(|| e.process([(100, &note_on[..])], &mut out));
+    assert_no_alloc(|| e.process([(100, &note_on[..])], &mut out, &mut right));
     assert_eq!(e.synth().active_voices(), 2);
     let status = remote.poll().unwrap();
     assert_eq!((status.voices, status.midi), (2, 1));
     assert!(status.peak > 0.0);
     // Junk and out-of-order times are tolerated.
     let junk = [0xF8u8];
-    assert_no_alloc(|| e.process([(9999, &junk[..]), (3, &note_on[..])], &mut out));
+    assert_no_alloc(|| e.process([(9999, &junk[..]), (3, &note_on[..])], &mut out, &mut right));
     assert!(out.iter().all(|v| v.is_finite()));
     // A new patch arrives at the next block.
     let quiet = Patch {
@@ -423,9 +424,11 @@ fn engine_applies_commands_and_events_on_their_sample() {
         ..sine_patch()
     };
     assert!(remote.send(Command::Patch(quiet)));
-    assert_no_alloc(|| e.process([], &mut out));
+    assert_no_alloc(|| e.process([], &mut out, &mut right));
     assert_eq!(e.synth().patch().volume, 0.0);
-    assert!(out.iter().all(|&v| v == 0.0));
+    // The limiter delays the sound a little: the next block is silent.
+    assert_no_alloc(|| e.process([], &mut out, &mut right));
+    assert!(out.iter().chain(&right).all(|&v| v == 0.0));
     assert!(remote.poll().is_some() && remote.poll().is_none());
 }
 
@@ -445,4 +448,218 @@ fn factory_presets_sound() {
             preset.name
         );
     }
+}
+
+/// `seconds` of the whole engine (synth and effects), left and right, in 128-sample
+/// blocks; `script` may play notes or send commands before each block.
+fn run_engine(
+    e: &mut crate::engine::Engine,
+    seconds: f32,
+    mut script: impl FnMut(usize, &mut crate::engine::Engine),
+) -> (Vec<f32>, Vec<f32>) {
+    let n = (seconds * FS as f32) as usize;
+    let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+    for (k, (bl, br)) in l.chunks_mut(128).zip(r.chunks_mut(128)).enumerate() {
+        script(k * 128, e);
+        assert_no_alloc(|| e.process([], bl, br));
+    }
+    (l, r)
+}
+
+fn peak(x: &[f32]) -> f32 {
+    x.iter().fold(0.0f32, |a, v| a.max(v.abs()))
+}
+
+#[test]
+fn effects_off_give_the_dry_synth_on_both_sides() {
+    use crate::engine::{Command, engine};
+    // Quiet enough for the limiter to stay out of the way.
+    let p = Patch {
+        volume: 0.5,
+        ..sine_patch()
+    };
+    let (mut e, mut remote) = engine(FS, &p);
+    remote.send(Command::Midi(on(69)));
+    let (l, r) = run_engine(&mut e, 0.5, |_, _| ());
+    assert_eq!(l, r);
+    let mut s = Synth::new(FS);
+    s.set_patch(&p);
+    s.handle(on(69));
+    let dry = render(&mut s, 0.5);
+    // Only the limiter's look-ahead delay in between.
+    let lag = (dsp::limiter::LOOKAHEAD_S * FS as f32) as usize - 1;
+    let worst = (0..dry.len() - lag)
+        .map(|k| (l[k + lag] - dry[k]).abs())
+        .fold(0.0, f32::max);
+    assert!(worst < 1e-4, "{worst}");
+}
+
+#[test]
+fn limiter_keeps_the_output_below_the_ceiling() {
+    use crate::engine::{Command, engine};
+    // A loud chord, with the bass boosted: about 4 times too loud.
+    let mut p = sine_patch();
+    p.fx.eq.low_db = 15.0;
+    let (mut e, mut remote) = engine(FS, &p);
+    for n in [40, 52, 64] {
+        remote.send(Command::Midi(on(n)));
+    }
+    let mut limiter = 1.0f32;
+    let (l, r) = run_engine(&mut e, 0.5, |_, _| {
+        if let Some(s) = remote.poll() {
+            limiter = limiter.min(s.limiter);
+        }
+    });
+    let ceiling = dsp::db_to_gain(crate::fx::CEILING_DB);
+    assert!(peak(&l).max(peak(&r)) <= ceiling + 1e-4);
+    assert!(limiter < 0.5, "{limiter}");
+}
+
+#[test]
+fn chorus_widens_and_fades_out_when_switched_off() {
+    use crate::engine::{Command, engine};
+    let mut p = sine_patch();
+    p.fx.chorus_on = true;
+    p.fx.chorus.mix = 0.5;
+    let (mut e, mut remote) = engine(FS, &p);
+    remote.send(Command::Midi(on(69)));
+    let (l, r) = run_engine(&mut e, 0.5, |_, _| ());
+    let diff = l
+        .iter()
+        .zip(&r)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    assert!(diff > 0.05, "{diff}");
+    p.fx.chorus_on = false;
+    remote.send(Command::Patch(p));
+    let (l, r) = run_engine(&mut e, 0.2, |_, _| ());
+    // No click while fading, then mono again.
+    let jump = l
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(jump < 0.2, "{jump}");
+    let tail = (0.1 * FS as f32) as usize;
+    assert_eq!(l[tail..], r[tail..]);
+}
+
+#[test]
+fn echo_repeats_the_note_and_rings_out_after_switching_off() {
+    use crate::engine::{Command, engine};
+    let mut p = sine_patch();
+    p.amp_env.release_s = 0.01;
+    p.fx.delay_on = true;
+    p.fx.delay_mix = 1.0;
+    p.fx.delay.time_ms = 200.0;
+    p.fx.delay.feedback = 0.5;
+    let (mut e, mut remote) = engine(FS, &p);
+    let mut off_p = p;
+    off_p.fx.delay_on = false;
+    let (l, _) = run_engine(&mut e, 1.0, |t, _| {
+        if t == 0 {
+            remote.send(Command::Midi(on(69)));
+        }
+        if t == 2432 {
+            // 50 ms note, then the echo is switched off: what is in it still rings.
+            remote.send(Command::Midi(off(69)));
+            remote.send(Command::Patch(off_p));
+        }
+    });
+    let at = |ms: f32| {
+        let k = (ms / 1000.0 * FS as f32) as usize;
+        peak(&l[k..k + 960])
+    };
+    assert!(at(30.0) > 0.5);
+    assert!(at(120.0) < 0.01, "{}", at(120.0));
+    assert!(at(230.0) > 0.3, "{}", at(230.0));
+    assert!(at(430.0) > 0.15, "{}", at(430.0));
+}
+
+#[test]
+fn reverb_changes_travel_through_the_queues() {
+    use crate::engine::{Command, engine};
+    let mut p = sine_patch();
+    p.fx.reverb_on = true;
+    let (mut e, mut remote) = engine(FS, &p);
+    remote.send(Command::Midi(on(69)));
+    let (l, _) = run_engine(&mut e, 0.3, |_, _| ());
+    assert!(peak(&l) > 0.5);
+    for time_s in [3.0, 4.0] {
+        p.fx.reverb.time_s = time_s;
+        remote.send(Command::Patch(p));
+        run_engine(&mut e, 0.5, |_, _| ());
+        remote.poll();
+        std::thread::sleep(std::time::Duration::from_millis(110));
+        remote.poll();
+    }
+    run_engine(&mut e, 0.5, |_, _| ());
+    remote.poll();
+    assert_eq!(e.effects().reverb_settings().time_s, 4.0);
+    // Off: the tail rings out, then the reverb stops.
+    p.fx.reverb_on = false;
+    remote.send(Command::Midi(off(69)));
+    remote.send(Command::Patch(p));
+    let (l, _) = run_engine(&mut e, 8.0, |_, _| ());
+    let k = (0.2 * FS as f32) as usize;
+    assert!(peak(&l[k..2 * k]) > 1e-3);
+    assert!(peak(&l[l.len() - k..]) < 1e-4);
+}
+
+#[test]
+fn factory_presets_with_effects_stay_below_the_ceiling() {
+    use crate::engine::{Command, engine};
+    let ceiling = dsp::db_to_gain(crate::fx::CEILING_DB);
+    for preset in crate::presets::factory() {
+        let (mut e, mut remote) = engine(FS, &preset.patch);
+        let (l, r) = run_engine(&mut e, 1.0, |t, _| {
+            if t == 0 {
+                for n in [48, 55, 60, 64] {
+                    remote.send(Command::Midi(on(n)));
+                }
+            }
+        });
+        let top = peak(&l).max(peak(&r));
+        assert!(
+            top <= ceiling + 1e-4 && rms(&l) > 0.02,
+            "{}: peak {top}",
+            preset.name
+        );
+    }
+}
+
+#[test]
+fn presets_from_before_the_effects_load_with_effects_off() {
+    let p: Patch = serde_json::from_str(r#"{"volume": 0.3}"#).unwrap();
+    assert_eq!(p.fx, crate::fx::FxPatch::default());
+    let mut odd = Patch::default();
+    odd.fx.delay_mix = f32::NAN;
+    odd.fx.eq.mid_hz = 1e9;
+    let c = odd.clamped();
+    assert_eq!(c.fx.delay_mix, crate::fx::FxPatch::default().delay_mix);
+    assert_eq!(c.fx.eq.mid_hz, crate::fx::EQ_MID_HZ.1);
+}
+
+/// Real-time share of a full load: 16 voices, every effect on (`cargo test -- --ignored
+/// engine_cost --nocapture`; the dev profile, so a pessimistic figure).
+#[test]
+#[ignore]
+fn engine_cost() {
+    use crate::engine::{Command, engine};
+    let mut p = crate::presets::factory()
+        .into_iter()
+        .find(|p| p.name == "Strings")
+        .unwrap()
+        .patch;
+    p.polyphony = MAX_VOICES as u8;
+    p.fx.delay_on = true;
+    p.fx.eq.mid_db = 3.0;
+    let (mut e, mut remote) = engine(FS, &p);
+    for n in 40..40 + MAX_VOICES as u8 {
+        remote.send(Command::Midi(on(n)));
+    }
+    let seconds = 5.0;
+    let start = std::time::Instant::now();
+    run_engine(&mut e, seconds, |_, _| ());
+    let share = start.elapsed().as_secs_f32() / seconds;
+    println!("16 voices + effects: {:.1} % of one core", share * 100.0);
 }

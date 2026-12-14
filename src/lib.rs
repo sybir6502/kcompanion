@@ -8,6 +8,7 @@
 #![warn(missing_docs)]
 
 pub mod engine;
+pub mod fx;
 pub mod midi;
 pub mod patch;
 pub mod presets;

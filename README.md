@@ -15,6 +15,14 @@ Linux, JACK (PipeWire).
 - LFO (7 kształtów, opóźnione wejście): vibrato, PWM, filtr; vibrato także z kółka
   modulacji. Pitch bend, portamento, sustain, analogowy dryf stroju.
 
+## Efekty
+
+Za głosami: trzypasmowy korektor (bas, środek z wyborem częstotliwości, góra), chorus
+stereo (z mono robi szeroki dźwięk), echo (z ping-pongiem) i pogłos, a na wyjściu
+ogranicznik (limiter), który trzyma szczyty poniżej −1 dBFS. Efekty są częścią presetu;
+włączanie i wyłączanie nie trzaska, a echo i pogłos po wyłączeniu wybrzmiewają.
+Lampka „Limiter” w pasku stanu pokazuje, o ile ogranicznik ścisza dźwięk.
+
 Tryby gry: poly (do 16 głosów, liczba ustawiana), mono (ostatnio wciśnięty klawisz,
 legato) i unison (do 8 rozstrojonych głosów na jednym klawiszu).
 
@@ -39,7 +47,7 @@ NAGRYWANIE) z zegarem. Nazwa węzła (domyślnie nazwa komputera), ostatnia sesj
 i głośności zapisują się w `config.json`; po ponownym uruchomieniu kcompanion sam
 dołącza do tej samej sesji.
 
-Stan: etap 10e - węzeł sieciowy. Dalej: efekty, limiter, MIDI learn.
+Stan: etap 10f - efekty i limiter. Dalej: MIDI learn, LFO zsynchronizowane z tempem.
 
 ## Uruchomienie
 

@@ -4,6 +4,8 @@
 use dsp::synth::{EnvelopeSettings, LfoSettings, NoiseColor, Wave};
 use serde::{Deserialize, Serialize};
 
+use crate::fx::FxPatch;
+
 /// Number of oscillators per voice.
 pub const OSCILLATORS: usize = 3;
 /// Most voices sounding at once.
@@ -200,6 +202,8 @@ pub struct Patch {
     pub drift_cents: f32,
     /// Output level, 0..=1.
     pub volume: f32,
+    /// Effects (EQ, chorus, echo, reverb).
+    pub fx: FxPatch,
 }
 
 impl Default for Patch {
@@ -245,6 +249,7 @@ impl Default for Patch {
             glide_s: 0.0,
             drift_cents: 3.0,
             volume: 0.5,
+            fx: FxPatch::default(),
         }
     }
 }
@@ -277,6 +282,7 @@ impl Patch {
             glide_s: fix(self.glide_s, d.glide_s, 0.0, 5.0),
             drift_cents: fix(self.drift_cents, d.drift_cents, 0.0, 20.0),
             volume: fix(self.volume, d.volume, 0.0, 1.0),
+            fx: self.fx.clamped(),
         }
     }
 }

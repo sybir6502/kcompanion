@@ -118,7 +118,7 @@ impl Audio {
             trash: to_trash,
             net: None,
             synth,
-            dry: vec![0.0; MAX_FRAMES],
+            dry: [vec![0.0; MAX_FRAMES], vec![0.0; MAX_FRAMES]],
             clock: 0,
             last: None,
             gains: (1.0, 1.0),
@@ -225,8 +225,8 @@ struct Process {
     trash: rtrb::Producer<Box<Net>>,
     net: Option<Box<Net>>,
     synth: Engine,
-    /// The synth's block.
-    dry: Vec<f32>,
+    /// The synth's block (left, right).
+    dry: [Vec<f32>; 2],
     /// Local frame clock: JACK's frame time extended to 64 bits. It keeps running through
     /// xruns, so lost cycles become gaps in the stream instead of shifting its clock.
     clock: u64,
@@ -251,15 +251,17 @@ impl jack::ProcessHandler for Process {
         assert_no_alloc::assert_no_alloc(|| self.take_commands());
         let [o1, o2] = &mut self.outs;
         let mut outs = [o1.as_mut_slice(ps), o2.as_mut_slice(ps)];
-        if frames > self.dry.len() {
+        if frames > MAX_FRAMES {
             outs.iter_mut().for_each(|o| o.fill(0.0));
             return jack::Control::Continue;
         }
-        let dry = &mut self.dry[..frames];
+        let [dl, dr] = &mut self.dry;
+        let (dl, dr) = (&mut dl[..frames], &mut dr[..frames]);
         let (midi, synth) = (&self.midi, &mut self.synth);
         assert_no_alloc::assert_no_alloc(|| {
-            synth.process(midi.iter(ps).map(|e| (e.time as usize, e.bytes)), dry);
+            synth.process(midi.iter(ps).map(|e| (e.time as usize, e.bytes)), dl, dr);
         });
+        let dry: [&[f32]; 2] = [dl, dr];
         let (net, monitor, gains, clock) =
             (&mut self.net, &self.monitor, &mut self.gains, self.clock);
         assert_no_alloc::assert_no_alloc(|| {
@@ -267,7 +269,7 @@ impl jack::ProcessHandler for Process {
                 net,
                 monitor,
                 gains,
-                (dry, &mut outs),
+                (&dry, &mut outs),
                 (clock, skipped, frames, now),
             );
         });
@@ -300,16 +302,16 @@ impl Process {
     }
 }
 
-/// One block: the synth to the network and the headphones ("me" level), with the
-/// monitor mix from the network ("mix" level) in both ears.
+/// One block: the synth (stereo) to the network and the headphones ("me" level), with
+/// the monitor mix from the network ("mix" level).
 fn run_block(
     net: &mut Option<Box<Net>>,
     m: &Monitor,
     gains: &mut (f32, f32),
-    (dry, outs): (&[f32], &mut [&mut [f32]; 2]),
+    (dry, outs): (&[&[f32]; 2], &mut [&mut [f32]; 2]),
     (clock, skipped, frames, now): (u64, u64, usize, u64),
 ) {
-    if dry.len() < frames || outs.iter().any(|o| o.len() < frames) {
+    if dry.iter().any(|d| d.len() < frames) || outs.iter().any(|o| o.len() < frames) {
         for o in outs.iter_mut() {
             o.fill(0.0);
         }
@@ -334,7 +336,7 @@ fn run_block(
     let (mix_was, self_was) = *gains;
     let step = |from: f32, to: f32, k: usize| from + (to - from) * (k + 1) as f32 / frames as f32;
     let mut mix_peak = 0.0f32;
-    for out in outs.iter_mut() {
+    for (out, dry) in outs.iter_mut().zip(dry) {
         for (k, y) in out[..frames].iter_mut().enumerate() {
             let x = *y * step(mix_was, mix_to, k);
             mix_peak = mix_peak.max(x.abs());
@@ -350,8 +352,8 @@ fn run_block(
         } else {
             UNKNOWN
         };
-        // The synth is mono for now: the same signal on both channels.
-        let channels: [&[f32]; 2] = [&dry[..frames], &dry[..frames]];
+        // A recorder taking one channel gets the left side.
+        let channels: [&[f32]; 2] = [&dry[0][..frames], &dry[1][..frames]];
         n.queue
             .push(clock, heard, &channels[..n.channels.clamp(1, 2)], frames);
     }
@@ -362,7 +364,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_synth_goes_to_both_ears_at_the_self_level() {
+    fn the_synth_goes_to_the_ears_at_the_self_level() {
         let m = Monitor::new();
         Monitor::set(&m.self_gain, 0.5);
         let dry: Vec<f32> = (0..64)
@@ -370,11 +372,12 @@ mod tests {
             .collect();
         let (mut l, mut r) = (vec![1.0f32; 64], vec![1.0f32; 64]);
         let mut gains = (1.0, 0.5);
+        let dry: [&[f32]; 2] = [&dry, &dry];
         assert_no_alloc::assert_no_alloc(|| {
             let mut outs: [&mut [f32]; 2] = [&mut l, &mut r];
             run_block(&mut None, &m, &mut gains, (&dry, &mut outs), (0, 0, 64, 0));
         });
-        for (k, d) in dry.iter().enumerate() {
+        for (k, d) in dry[0].iter().enumerate() {
             assert!((l[k] - 0.5 * d).abs() < 1e-6 && (r[k] - 0.5 * d).abs() < 1e-6);
         }
         assert_eq!(Monitor::take_peak(&m.mix_peak), 0.0);
@@ -382,8 +385,8 @@ mod tests {
         Monitor::set(&m.self_gain, 1.0);
         let mut outs: [&mut [f32]; 2] = [&mut l, &mut r];
         run_block(&mut None, &m, &mut gains, (&dry, &mut outs), (64, 0, 64, 0));
-        assert!((l[63] - dry[63]).abs() < 1e-6);
-        assert!((l[16] - dry[16] * (0.5 + 0.5 * 17.0 / 64.0)).abs() < 1e-6);
+        assert!((l[63] - dry[0][63]).abs() < 1e-6);
+        assert!((l[16] - dry[0][16] * (0.5 + 0.5 * 17.0 / 64.0)).abs() < 1e-6);
         // A block too short for the buffers is silent, not a panic.
         let mut outs: [&mut [f32]; 2] = [&mut l, &mut r];
         run_block(&mut None, &m, &mut gains, (&dry, &mut outs), (0, 0, 128, 0));

@@ -8,7 +8,7 @@
   w jednym katalogu. Nowe ogólne klocki DSP dopisujemy w `dsp`, nie tutaj.
 - Plan etapów: `docs/ARCHITECTURE.md` w recorderze (etap 10); aktualizuj go razem z tym
   repozytorium.
-- Biblioteka (`src/lib.rs`: MIDI, patch, głos, syntezator, silnik z kolejkami, presety)
+- Biblioteka (`src/lib.rs`: MIDI, patch, głos, syntezator, efekty, silnik z kolejkami, presety)
   nie zależy od JACK ani UI i jest testowana offline. `src/audio.rs` to callback JACK
   (silnik + miks z sieci + wysyłka), `src/main.rs` uruchamia całość, `src/gui.rs`
   (egui, jak w recorderze) to okno, a `src/gui/network.rs` pasek sieci. Teksty w oknie

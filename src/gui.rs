@@ -16,6 +16,7 @@ use dsp::synth::lfo::{MAX_DELAY_S, RATE_RANGE};
 use dsp::synth::{EnvelopeSettings, LfoShape, NoiseColor, Wave};
 use eframe::egui::{self, Color32, Key, RichText, Sense, Stroke, Vec2};
 use kcompanion::engine::{Command, Remote, Status};
+use kcompanion::fx::{EQ_MAX_DB, EQ_MID_HZ, EqPatch};
 use kcompanion::midi::{MidiMessage, cc};
 use kcompanion::patch::{FilterKind, MAX_UNISON, MAX_VOICES, OscPatch, Patch, PlayMode};
 use kcompanion::presets::{Config, Preset, Store, factory, valid_name};
@@ -26,6 +27,13 @@ use crate::link::Link;
 
 /// Width of a knob group.
 const GROUP_W: f32 = 250.0;
+/// Knob ranges of the effects (from `dsp`).
+const CHORUS_RATE: (f32, f32) = (dsp::modulation::MIN_RATE_HZ, dsp::modulation::MAX_RATE_HZ);
+const DELAY_MS: (f32, f32) = (dsp::delay::MIN_TIME_MS, dsp::delay::MAX_TIME_MS);
+const DELAY_FEEDBACK: f32 = dsp::delay::MAX_FEEDBACK;
+const DAMPING_HZ: (f32, f32) = (dsp::delay::MIN_DAMPING_HZ, dsp::delay::MAX_DAMPING_HZ);
+const ROOM_M: (f32, f32) = (dsp::reverb::MIN_ROOM_M, dsp::reverb::MAX_ROOM_M);
+const REVERB_S: (f32, f32) = (dsp::reverb::MIN_TIME_S, dsp::reverb::MAX_TIME_S);
 /// Keys on screen: two octaves and the top C.
 const KEYS: u8 = 25;
 /// Computer keys for one octave and the next C, starting at the keyboard's base note.
@@ -81,6 +89,8 @@ struct App {
     message: String,
     status: Status,
     peak_hold: (f32, Instant),
+    /// Strongest limiting lately (lowest gain) and when it was seen.
+    limit_hold: (f32, Instant),
     midi_seen: (u32, Instant),
     /// Lowest note of the on-screen keyboard.
     base: u8,
@@ -168,6 +178,7 @@ pub fn run(
                 message: String::new(),
                 status: Status::default(),
                 peak_hold: (0.0, Instant::now()),
+                limit_hold: (1.0, Instant::now()),
                 midi_seen: (0, Instant::now() - MIDI_LIGHT),
                 base: 48,
                 mouse_note: None,
@@ -259,6 +270,11 @@ impl App {
         let now = Instant::now();
         if self.status.peak >= self.peak_hold.0 || now - self.peak_hold.1 > Duration::from_secs(1) {
             self.peak_hold = (self.status.peak, now);
+        }
+        if self.status.limiter <= self.limit_hold.0
+            || now - self.limit_hold.1 > Duration::from_secs(1)
+        {
+            self.limit_hold = (self.status.limiter, now);
         }
         if self.status.midi != self.midi_seen.0 {
             self.midi_seen = (self.status.midi, now);
@@ -483,7 +499,24 @@ impl App {
                     Color32::from_rgb(80, 170, 90)
                 });
         ui.add(bar)
-            .on_hover_text(format!("Szczyt {db:.1} dBFS (czerwony: przesterowanie)"));
+            .on_hover_text(format!("Szczyt {db:.1} dBFS na wyjściu"));
+        let cut = -20.0 * self.limit_hold.0.max(1e-6).log10();
+        let color = if cut >= 6.0 {
+            Color32::from_rgb(230, 70, 60)
+        } else if cut >= 0.5 {
+            Color32::from_rgb(230, 160, 40)
+        } else {
+            Color32::from_gray(140)
+        };
+        let text = if cut < 0.05 {
+            "Limiter 0 dB".to_owned()
+        } else {
+            format!("Limiter −{cut:.1} dB")
+        };
+        ui.label(RichText::new(text).color(color)).on_hover_text(
+            "Ogranicznik na wyjściu trzyma szczyty poniżej −1 dBFS. Pomarańczowy: \
+                 ścisza głośne fragmenty; czerwony: ścisza mocno - zmniejsz głośność patcha.",
+        );
         ui.separator();
         ui.label(format!("Głosy: {}", self.status.voices));
     }
@@ -662,6 +695,91 @@ impl App {
                 );
                 slider(ui, "Dryf", &mut p.drift_cents, 0.0..=20.0, " ct", false);
                 slider(ui, "Głośność", &mut p.volume, 0.0..=1.0, "", false);
+            });
+        });
+        let fx = &mut p.fx;
+        ui.horizontal_top(|ui| {
+            group(ui, "Korektor", |ui| {
+                let db = -EQ_MAX_DB..=EQ_MAX_DB;
+                slider(ui, "Bas", &mut fx.eq.low_db, db.clone(), " dB", false);
+                slider(ui, "Środek", &mut fx.eq.mid_db, db.clone(), " dB", false);
+                slider(
+                    ui,
+                    "Częst. środka",
+                    &mut fx.eq.mid_hz,
+                    EQ_MID_HZ.0..=EQ_MID_HZ.1,
+                    " Hz",
+                    true,
+                );
+                slider(ui, "Góra", &mut fx.eq.high_db, db, " dB", false);
+                if ui.button("Płasko").clicked() {
+                    fx.eq = EqPatch::default();
+                }
+            });
+            group(ui, "Chorus", |ui| {
+                ui.checkbox(&mut fx.chorus_on, "Włączony");
+                ui.add_enabled_ui(fx.chorus_on, |ui| {
+                    let c = &mut fx.chorus;
+                    slider(
+                        ui,
+                        "Tempo",
+                        &mut c.rate_hz,
+                        CHORUS_RATE.0..=CHORUS_RATE.1,
+                        " Hz",
+                        true,
+                    );
+                    slider(ui, "Głębokość", &mut c.depth, 0.0..=1.0, "", false);
+                    slider(ui, "Mieszanie", &mut c.mix, 0.0..=1.0, "", false);
+                });
+            });
+            group(ui, "Echo", |ui| {
+                ui.checkbox(&mut fx.delay_on, "Włączone");
+                ui.add_enabled_ui(fx.delay_on, |ui| {
+                    let d = &mut fx.delay;
+                    slider(
+                        ui,
+                        "Czas",
+                        &mut d.time_ms,
+                        DELAY_MS.0..=DELAY_MS.1,
+                        " ms",
+                        true,
+                    );
+                    slider(
+                        ui,
+                        "Powtórzenia",
+                        &mut d.feedback,
+                        0.0..=DELAY_FEEDBACK,
+                        "",
+                        false,
+                    );
+                    slider(
+                        ui,
+                        "Tłumienie",
+                        &mut d.damping_hz,
+                        DAMPING_HZ.0..=DAMPING_HZ.1,
+                        " Hz",
+                        true,
+                    );
+                    ui.checkbox(&mut d.ping_pong, "Ping-pong (lewo-prawo)");
+                    slider(ui, "Poziom", &mut fx.delay_mix, 0.0..=1.0, "", false);
+                });
+            });
+            group(ui, "Pogłos", |ui| {
+                ui.checkbox(&mut fx.reverb_on, "Włączony");
+                ui.add_enabled_ui(fx.reverb_on, |ui| {
+                    let r = &mut fx.reverb;
+                    slider(ui, "Sala", &mut r.room_m, ROOM_M.0..=ROOM_M.1, " m", false);
+                    slider(
+                        ui,
+                        "Czas",
+                        &mut r.time_s,
+                        REVERB_S.0..=REVERB_S.1,
+                        " s",
+                        true,
+                    );
+                    slider(ui, "Tłumienie", &mut r.damping, 0.0..=1.0, "", false);
+                    slider(ui, "Poziom", &mut fx.reverb_mix, 0.0..=1.0, "", false);
+                });
             });
         });
     }

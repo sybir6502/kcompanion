@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use dsp::synth::{EnvelopeSettings, LfoSettings, LfoShape, NoiseColor, Wave};
+use dsp::{ChorusSettings, DelaySettings, ReverbSettings};
 use serde::{Deserialize, Serialize};
 
+use crate::fx::{EqPatch, FxPatch};
 use crate::patch::{FilterKind, FilterPatch, OscPatch, Patch, PlayMode};
 
 /// Longest preset name, characters.
@@ -422,9 +424,90 @@ pub fn factory() -> Vec<Preset> {
     list.into_iter()
         .map(|(name, patch)| Preset {
             name: name.to_owned(),
-            patch: patch.clamped(),
+            patch: Patch {
+                fx: factory_fx(name),
+                ..patch
+            }
+            .clamped(),
         })
         .collect()
+}
+
+/// Effects of a factory preset.
+fn factory_fx(name: &str) -> FxPatch {
+    let off = FxPatch::default();
+    let chorus = |rate_hz, depth, mix| ChorusSettings {
+        rate_hz,
+        depth,
+        mix,
+    };
+    let echo = |time_ms, feedback, ping_pong| DelaySettings {
+        time_ms,
+        feedback,
+        ping_pong,
+        damping_hz: 4000.0,
+    };
+    let room = |room_m, time_s, damping| ReverbSettings {
+        room_m,
+        time_s,
+        damping,
+    };
+    match name {
+        "Brass" => FxPatch {
+            reverb_on: true,
+            reverb: room(20.0, 1.5, 0.5),
+            reverb_mix: 0.2,
+            ..off
+        },
+        "Strings" => FxPatch {
+            chorus_on: true,
+            chorus: chorus(0.5, 0.7, 0.5),
+            reverb_on: true,
+            reverb: room(25.0, 2.5, 0.5),
+            reverb_mix: 0.3,
+            ..off
+        },
+        "Bass" => FxPatch {
+            eq: EqPatch {
+                low_db: 3.0,
+                ..EqPatch::default()
+            },
+            ..off
+        },
+        "Sync lead" | "Unison lead" => FxPatch {
+            delay_on: true,
+            delay: echo(375.0, 0.3, false),
+            delay_mix: 0.2,
+            reverb_on: true,
+            reverb: room(20.0, 1.8, 0.5),
+            reverb_mix: 0.15,
+            ..off
+        },
+        "Pluck" => FxPatch {
+            delay_on: true,
+            delay: echo(300.0, 0.4, true),
+            delay_mix: 0.3,
+            reverb_on: true,
+            reverb: room(20.0, 1.5, 0.6),
+            reverb_mix: 0.2,
+            ..off
+        },
+        "PWM pad" => FxPatch {
+            chorus_on: true,
+            chorus: chorus(0.3, 0.6, 0.5),
+            reverb_on: true,
+            reverb: room(30.0, 3.5, 0.5),
+            reverb_mix: 0.35,
+            ..off
+        },
+        "Wind" => FxPatch {
+            reverb_on: true,
+            reverb: room(30.0, 4.0, 0.4),
+            reverb_mix: 0.4,
+            ..off
+        },
+        _ => off,
+    }
 }
 
 #[cfg(test)]
