@@ -29,7 +29,17 @@ Wind. Własne zapisują się jako JSON w `~/.config/kcompanion/presets/`. Ostatn
 (patch i nazwa presetu) jest w `~/.config/kcompanion/config.json`; zapisuje się 2 s po
 zmianie i przy zamknięciu okna.
 
-Stan: etap 10d - okno i presety. Dalej: węzeł sieciowy, efekty.
+## Węzeł sieciowy
+
+Jak gcompanion: kcompanion sam znajduje recordery w sieci lokalnej (pasek u góry okna,
+przycisk „Dołącz”), wysyła do nich swój dźwięk (stereo, na dwie ścieżki konsoli)
+i odbiera miks do odsłuchu. Suwaki „Miks” i „Ja” ustawiają głośność miksu i własnego
+syntezatora w słuchawkach. Lampka transportu pokazuje stan recordera (stop, gra,
+NAGRYWANIE) z zegarem. Nazwa węzła (domyślnie nazwa komputera), ostatnia sesja
+i głośności zapisują się w `config.json`; po ponownym uruchomieniu kcompanion sam
+dołącza do tej samej sesji.
+
+Stan: etap 10e - węzeł sieciowy. Dalej: efekty, limiter, MIDI learn.
 
 ## Uruchomienie
 
@@ -42,4 +52,5 @@ cargo run --release
 ```
 
 Program łączy się sam ze wszystkimi sprzętowymi wejściami MIDI i z pierwszymi dwoma
-wyjściami audio. `cargo run --release -- --headless` gra bez okna (Enter kończy).
+wyjściami audio. `cargo run --release -- --headless` gra bez okna i bez sieci (Enter
+kończy), `--no-connect` zostawia porty JACK niepodłączone.

@@ -1,13 +1,16 @@
 //! The window: presets, every knob of the patch, the status of the audio side and an
 //! on-screen keyboard (mouse, or the computer keyboard: A W S E D F T G Y H U J K,
 //! Z and X shift the octave). Changes go to the audio thread as whole patches.
+//! The network bar ([`network`]) joins a recorder, as in gcompanion.
 
-use std::cell::RefCell;
+mod network;
+
+pub(crate) use network::host_name;
+
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow};
 use dsp::synth::envelope::{ATTACK_RANGE, DECAY_RANGE};
 use dsp::synth::lfo::{MAX_DELAY_S, RATE_RANGE};
 use dsp::synth::{EnvelopeSettings, LfoShape, NoiseColor, Wave};
@@ -16,6 +19,10 @@ use kcompanion::engine::{Command, Remote, Status};
 use kcompanion::midi::{MidiMessage, cc};
 use kcompanion::patch::{FilterKind, MAX_UNISON, MAX_VOICES, OscPatch, Patch, PlayMode};
 use kcompanion::presets::{Config, Preset, Store, factory, valid_name};
+
+use crate::audio::Audio;
+use crate::discovery::Discovery;
+use crate::link::Link;
 
 /// Width of a knob group.
 const GROUP_W: f32 = 250.0;
@@ -57,7 +64,8 @@ impl Source {
     }
 }
 
-struct App<'a> {
+struct App {
+    audio: Audio,
     remote: Remote,
     patch: Patch,
     /// The patch the audio side has.
@@ -80,25 +88,45 @@ struct App<'a> {
     computer: [bool; COMPUTER_KEYS.len()],
     /// Notes this window holds down.
     lit: [bool; 128],
-    config: &'a RefCell<Config>,
+    /// Everything remembered between runs (the patch fields are filled in when saving).
+    settings: Config,
     /// Where to save it, what was saved and when it changed since.
     config_dir: Option<PathBuf>,
     saved: Config,
     changed_at: Option<Instant>,
+    // Network (see `network.rs`).
+    discovery: Result<Discovery, String>,
+    link: Option<Link>,
+    /// The user left the recorder: do not join it again by itself.
+    left: bool,
+    /// Connect ports by itself (off with `--no-connect`).
+    connect: bool,
+    last_second: Instant,
+    last_frame: Instant,
+    /// Start of the current xrun window and the count at its start.
+    xrun_window: (Instant, u64),
+    /// Headphone meters, dB: the monitor mix and the synth.
+    meters: [f32; 2],
 }
 
-/// Runs the window until it is closed. `config` is kept up to date and saved in
-/// `config_dir` a moment after each change.
-pub fn run(remote: Remote, config: &RefCell<Config>, config_dir: Option<PathBuf>) -> Result<()> {
+/// Runs the window until it is closed; the configuration is saved in `config_dir` a
+/// moment after each change and at the end.
+pub fn run(
+    audio: Audio,
+    remote: Remote,
+    config: Config,
+    config_dir: Option<PathBuf>,
+    connect: bool,
+) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("kcompanion")
             .with_app_id("kcompanion")
-            .with_inner_size([1120.0, 800.0])
-            .with_min_inner_size([800.0, 560.0]),
+            .with_inner_size([1120.0, 880.0])
+            .with_min_inner_size([800.0, 600.0]),
         ..Default::default()
     };
-    let start = config.borrow().clone();
+    let start = config;
     let factory = factory();
     let store = Store::user();
     let source = start.preset.as_ref().map(|name| {
@@ -119,10 +147,11 @@ pub fn run(remote: Remote, config: &RefCell<Config>, config_dir: Option<PathBuf>
     eframe::run_native(
         "kcompanion",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
             let user = store.as_ref().map(Store::list).unwrap_or_default();
             Ok(Box::new(App {
+                audio,
                 remote,
                 patch: start.patch,
                 sent: start.patch,
@@ -144,26 +173,60 @@ pub fn run(remote: Remote, config: &RefCell<Config>, config_dir: Option<PathBuf>
                 mouse_note: None,
                 computer: [false; COMPUTER_KEYS.len()],
                 lit: [false; 128],
-                config,
+                settings: start.clone(),
                 config_dir,
-                saved: start.clone(),
+                saved: start,
                 changed_at: None,
+                discovery: Discovery::start()
+                    .map_err(|e| format!("nie mogę nasłuchiwać recorderów na porcie 9499: {e}")),
+                link: None,
+                left: false,
+                connect,
+                last_second: Instant::now() - Duration::from_secs(2),
+                last_frame: Instant::now(),
+                // The first seconds are left out: PipeWire switching the buffer clicks.
+                xrun_window: (Instant::now() + Duration::from_secs(5), 0),
+                meters: [f32::NEG_INFINITY; 2],
             }))
         }),
     )
-    .map_err(|e| anyhow!("okno: {e}"))
 }
 
-impl eframe::App for App<'_> {
+/// The error alone in a window, when the program cannot start (e.g. no sound server).
+pub fn error_window(text: String) -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("kcompanion")
+            .with_app_id("kcompanion")
+            .with_inner_size([520.0, 200.0]),
+        ..Default::default()
+    };
+    eframe::run_ui_native("kcompanion", options, move |ui, _| {
+        ui.ctx().set_visuals(egui::Visuals::dark());
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.heading("Nie mogę uruchomić dźwięku");
+            ui.add_space(8.0);
+            ui.label(&text);
+        });
+    })
+}
+
+impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll();
+        self.poll_network();
         if !ctx.egui_wants_keyboard_input() {
             self.computer_keys(&ctx);
         }
         egui::Panel::top("presets").show(ui, |ui| {
             ui.add_space(6.0);
             self.top_bar(ui);
+            ui.add_space(4.0);
+        });
+        egui::Panel::top("network").show(ui, |ui| {
+            ui.add_space(4.0);
+            self.network_bar(ui);
             ui.add_space(4.0);
         });
         egui::Panel::bottom("keyboard").show(ui, |ui| {
@@ -178,9 +241,17 @@ impl eframe::App for App<'_> {
         self.keep_config();
         ctx.request_repaint_after(Duration::from_millis(33));
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.changed_at = Some(Instant::now() - SAVE_AFTER);
+        self.keep_config();
+        if let Some(link) = self.link.take() {
+            link.close(&mut self.audio);
+        }
+    }
 }
 
-impl App<'_> {
+impl App {
     fn poll(&mut self) {
         if let Some(s) = self.remote.poll() {
             self.status = s;
@@ -196,11 +267,9 @@ impl App<'_> {
 
     /// Updates the shared configuration and saves it once changes stop for a moment.
     fn keep_config(&mut self) {
-        let now = Config {
-            patch: self.patch,
-            preset: self.source.as_ref().map(|s| s.name().to_owned()),
-        };
-        *self.config.borrow_mut() = now.clone();
+        self.settings.patch = self.patch;
+        self.settings.preset = self.source.as_ref().map(|s| s.name().to_owned());
+        let now = self.settings.clone();
         if now == self.saved {
             self.changed_at = None;
             return;

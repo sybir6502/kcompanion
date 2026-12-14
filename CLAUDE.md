@@ -8,8 +8,12 @@
 - Plan etapów: `docs/ARCHITECTURE.md` w recorderze (etap 10); aktualizuj go razem z tym
   repozytorium.
 - Biblioteka (`src/lib.rs`: MIDI, patch, głos, syntezator, silnik z kolejkami, presety)
-  nie zależy od JACK ani UI i jest testowana offline; `src/main.rs` łączy ją z JACK,
-  a `src/gui.rs` (egui, jak w recorderze) to okno. Teksty w oknie po polsku.
+  nie zależy od JACK ani UI i jest testowana offline. `src/audio.rs` to callback JACK
+  (silnik + miks z sieci + wysyłka), `src/main.rs` uruchamia całość, `src/gui.rs`
+  (egui, jak w recorderze) to okno, a `src/gui/network.rs` pasek sieci. Teksty w oknie
+  po polsku.
+- `src/link.rs` i `src/discovery.rs` są wspólne z gcompanion i acompanion (kopie):
+  poprawki przenosimy do wszystkich. Muzyk nie wpisuje żadnych adresów.
 
 ## Wątek audio (callback JACK i wszystko, co wywołuje)
 

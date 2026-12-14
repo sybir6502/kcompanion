@@ -1,49 +1,61 @@
-//! kcompanion: JACK client with a MIDI input and a stereo output, and its window.
-//! `--headless` runs without a window (Enter quits).
+//! kcompanion: an analog-style synthesizer played from a MIDI keyboard, a node of the
+//! recorder on a LAN. The synth goes to the recorder and the headphones; the program
+//! finds the recorder by itself and plays the monitor mix that comes back.
+//! `--headless` plays without a window (and without the network; Enter quits),
+//! `--no-connect` leaves the JACK ports unconnected.
 
+mod audio;
+mod discovery;
 mod gui;
+mod link;
 
-use std::cell::RefCell;
 use std::io::BufRead;
 
-use anyhow::Context;
-use kcompanion::engine::engine;
 use kcompanion::presets::{Config, config_dir};
 
-struct Notifications;
+// In debug builds any allocation inside the audio callback aborts the program.
+#[cfg(debug_assertions)]
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
-impl jack::NotificationHandler for Notifications {}
+/// Asks PipeWire for a small sound buffer while this program runs. JACK clients cannot
+/// change it otherwise; this setting belongs to our node alone and ends with it. Left alone
+/// when the user set `PIPEWIRE_PROPS` (and without PipeWire it does nothing).
+fn ask_for_buffer(frames: u32) {
+    if std::env::var_os("PIPEWIRE_PROPS").is_none() {
+        let props = format!("{{ node.force-quantum = {frames} }}");
+        // SAFETY: called first in `main`, before any other thread exists.
+        unsafe { std::env::set_var("PIPEWIRE_PROPS", props) };
+    }
+}
 
 fn main() -> anyhow::Result<()> {
-    let headless = std::env::args().skip(1).any(|a| a == "--headless");
     let dir = config_dir();
-    let config = RefCell::new(dir.as_deref().map(Config::load).unwrap_or_default());
-
-    let (client, _) = jack::Client::new("kcompanion", jack::ClientOptions::NO_START_SERVER)
-        .context("nie mogę połączyć się z JACK (czy działa PipeWire z pipewire-jack?)")?;
-    let sample_rate = client.sample_rate();
-    let midi_in = client.register_port("midi_in", jack::MidiIn::default())?;
-    let mut out_l = client.register_port("out_l", jack::AudioOut::default())?;
-    let mut out_r = client.register_port("out_r", jack::AudioOut::default())?;
-    let midi_name = midi_in.name()?;
-    let out_names = [out_l.name()?, out_r.name()?];
-
-    let (mut engine, remote) = engine(sample_rate, &config.borrow().patch);
-    let process = jack::contrib::ClosureProcessHandler::new(
-        move |_: &jack::Client, ps: &jack::ProcessScope| {
-            let left = out_l.as_mut_slice(ps);
-            let events = midi_in.iter(ps).map(|e| (e.time as usize, e.bytes));
-            engine.process(events, left);
-            out_r.as_mut_slice(ps).copy_from_slice(left);
-            jack::Control::Continue
-        },
-    );
-    let active = client.activate_async(Notifications, process)?;
-    connect(active.as_client(), &midi_name, &out_names);
-
+    let mut config = dir.as_deref().map(Config::load).unwrap_or_default();
+    ask_for_buffer(config.buffer);
+    if config.name.is_empty() {
+        config.name = gui::host_name();
+    }
+    let headless = std::env::args().skip(1).any(|a| a == "--headless");
+    let connect = !std::env::args().skip(1).any(|a| a == "--no-connect");
+    let (audio, remote) = match audio::Audio::start(&config.patch) {
+        Ok(started) => started,
+        Err(e) => {
+            eprintln!("{e:#}");
+            if headless {
+                return Err(e);
+            }
+            return gui::error_window(format!("{e:#}"))
+                .map_err(|e| anyhow::anyhow!("nie udało się otworzyć okna: {e}"));
+        }
+    };
+    if connect {
+        audio.connect_headphones();
+        audio.connect_midi();
+    }
     if headless {
         drop(remote);
-        println!("kcompanion: {sample_rate} Hz. Enter kończy.");
+        println!("kcompanion: {} Hz. Enter kończy.", audio.sample_rate);
         let mut line = String::new();
         if std::io::stdin().lock().read_line(&mut line)? == 0 {
             // No terminal: run until killed.
@@ -51,32 +63,8 @@ fn main() -> anyhow::Result<()> {
                 std::thread::park();
             }
         }
-    } else {
-        gui::run(remote, &config, dir.clone())?;
+        return Ok(());
     }
-    active.deactivate()?;
-    if let Some(dir) = dir {
-        config.borrow().save(&dir)?;
-    }
-    Ok(())
-}
-
-/// Connects every hardware MIDI source to the input and the outputs to the first two
-/// playback channels.
-fn connect(client: &jack::Client, midi_in: &str, outs: &[String; 2]) {
-    let physical = |kind, flag| client.ports(None, Some(kind), flag | jack::PortFlags::IS_PHYSICAL);
-    for src in physical("midi", jack::PortFlags::IS_OUTPUT) {
-        report(client.connect_ports_by_name(&src, midi_in), &src, midi_in);
-    }
-    let playback = physical("audio", jack::PortFlags::IS_INPUT);
-    for (src, dst) in outs.iter().zip(&playback) {
-        report(client.connect_ports_by_name(src, dst), src, dst);
-    }
-}
-
-fn report(r: Result<(), jack::Error>, src: &str, dst: &str) {
-    match r {
-        Ok(()) | Err(jack::Error::PortAlreadyConnected(..)) => println!("  {src} → {dst}"),
-        Err(e) => eprintln!("  {src} → {dst}: {e}"),
-    }
+    gui::run(audio, remote, config, dir, connect)
+        .map_err(|e| anyhow::anyhow!("nie udało się otworzyć okna: {e}"))
 }

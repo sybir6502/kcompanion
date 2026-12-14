@@ -119,14 +119,44 @@ impl Store {
     }
 }
 
+/// Smallest and largest sound buffer, frames.
+pub const MIN_BUFFER: u32 = 32;
+/// See [`MIN_BUFFER`].
+pub const MAX_BUFFER: u32 = 1024;
+
 /// What the program remembers between runs.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// The patch as it was when the program closed.
     pub patch: Patch,
     /// The preset it was loaded from (it may have been changed since).
     pub preset: Option<String>,
+    /// The player's name, shown in the recorder (empty: the computer's name).
+    pub name: String,
+    /// The recorder's project joined last: joined again by itself when it is found.
+    pub last_session: Option<String>,
+    /// Headphone levels: the monitor mix from the recorder and the synth itself, dB.
+    pub mix_db: f32,
+    /// See [`Config::mix_db`].
+    pub self_db: f32,
+    /// Sound buffer asked of PipeWire, frames: small = little delay between the keys and
+    /// the sound. Doubled by itself when the computer cannot keep up.
+    pub buffer: u32,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            patch: Patch::default(),
+            preset: None,
+            name: String::new(),
+            last_session: None,
+            mix_db: 0.0,
+            self_db: 0.0,
+            buffer: 128,
+        }
+    }
 }
 
 impl Config {
@@ -135,11 +165,31 @@ impl Config {
         std::fs::read_to_string(dir.join("config.json"))
             .ok()
             .and_then(|t| serde_json::from_str::<Config>(&t).ok())
-            .map(|c| Config {
-                patch: c.patch.clamped(),
-                ..c
-            })
+            .map(|c| c.clamped())
             .unwrap_or_default()
+    }
+
+    /// The configuration with every value in range.
+    pub fn clamped(&self) -> Config {
+        let level = |db: f32| {
+            if db.is_finite() {
+                db.clamp(-60.0, 10.0)
+            } else {
+                0.0
+            }
+        };
+        Config {
+            patch: self.patch.clamped(),
+            preset: self.preset.clone().filter(|p| valid_name(p)),
+            name: self.name.trim().chars().take(24).collect(),
+            last_session: self.last_session.clone(),
+            mix_db: level(self.mix_db),
+            self_db: level(self.self_db),
+            buffer: self
+                .buffer
+                .clamp(MIN_BUFFER, MAX_BUFFER)
+                .next_power_of_two(),
+        }
     }
 
     /// Writes the configuration to `dir`.
@@ -442,9 +492,18 @@ mod tests {
         let c = Config {
             patch: factory()[3].patch,
             preset: Some("Bass".into()),
+            name: "Ania".into(),
+            last_session: Some("Próba".into()),
+            mix_db: -6.0,
+            buffer: 256,
+            ..Config::default()
         };
         c.save(&dir).unwrap();
         assert_eq!(Config::load(&dir), c);
+        // Out of range values from a hand-edited file are brought back in.
+        std::fs::write(dir.join("config.json"), r#"{"buffer": 100, "mix_db": 99}"#).unwrap();
+        let c = Config::load(&dir);
+        assert_eq!((c.buffer, c.mix_db), (128, 10.0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
