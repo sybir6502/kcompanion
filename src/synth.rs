@@ -9,7 +9,9 @@
 //!   detuned voices.
 
 use crate::midi::{MidiMessage, cc};
-use crate::patch::{MAX_VOICES, Patch, PlayMode};
+use dsp::synth::LfoSettings;
+
+use crate::patch::{DEFAULT_TEMPO, LfoSync, MAX_VOICES, Patch, PlayMode, TEMPO_RANGE};
 use crate::voice::{Controls, Voice};
 
 /// How many held keys a monophonic part remembers.
@@ -84,6 +86,8 @@ pub struct Synth {
     held: NoteStack,
     sustain: bool,
     clock: u64,
+    /// BPM, for a locked LFO.
+    tempo: f32,
 }
 
 impl Synth {
@@ -104,9 +108,46 @@ impl Synth {
             held: NoteStack::default(),
             sustain: false,
             clock: 0,
+            tempo: DEFAULT_TEMPO,
         };
         s.set_patch(&Patch::default());
         s
+    }
+
+    /// Tempo in BPM (for an LFO locked to it).
+    pub fn tempo(&self) -> f32 {
+        self.tempo
+    }
+
+    /// Sets the tempo (clamped to [`TEMPO_RANGE`]); a locked LFO follows at once, without
+    /// a jump in its phase. Real-time safe.
+    pub fn set_tempo(&mut self, bpm: f32) {
+        let bpm = crate::patch::fix(bpm, self.tempo, TEMPO_RANGE.0, TEMPO_RANGE.1);
+        if (bpm - self.tempo).abs() < 1e-3 {
+            return;
+        }
+        self.tempo = bpm;
+        if self.patch.lfo_sync != LfoSync::Off {
+            let lfo = self.lfo_settings();
+            for slot in self.slots.iter_mut() {
+                slot.voice.set_lfo(&lfo);
+            }
+        }
+    }
+
+    /// Rate the voices' LFO runs at, Hz.
+    pub fn lfo_rate_hz(&self) -> f32 {
+        self.lfo_settings().rate_hz
+    }
+
+    /// The LFO settings the voices use: the patch's, with the rate from the tempo when
+    /// locked.
+    fn lfo_settings(&self) -> LfoSettings {
+        let mut lfo = self.patch.lfo;
+        if let Some(rate) = self.patch.lfo_sync.rate_hz(self.tempo) {
+            lfo.rate_hz = rate;
+        }
+        lfo
     }
 
     /// Current patch (clamped).
@@ -125,8 +166,10 @@ impl Synth {
         }
         let used = self.voices_in_use();
         let unison = p.mode == PlayMode::Unison;
+        let lfo = self.lfo_settings();
         for (i, slot) in self.slots.iter_mut().enumerate() {
             slot.voice.set_patch(&p);
+            slot.voice.set_lfo(&lfo);
             if unison {
                 let spread = i as f32 / (used - 1) as f32 - 0.5;
                 let gain = 1.0 / (used as f32).sqrt();

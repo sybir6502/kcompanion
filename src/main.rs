@@ -54,10 +54,14 @@ fn main() -> anyhow::Result<()> {
         audio.connect_midi();
     }
     if headless {
-        drop(remote);
+        // Headless: no MIDI learn; the saved tempo is still used.
+        let mut remote = remote;
+        remote.send(kcompanion::engine::Command::Tempo(config.tempo_bpm));
         println!("kcompanion: {} Hz. Enter kończy.", audio.sample_rate);
         let mut line = String::new();
-        if std::io::stdin().lock().read_line(&mut line)? == 0 {
+        let read = std::io::stdin().lock().read_line(&mut line)?;
+        drop(remote);
+        if read == 0 {
             // No terminal: run until killed.
             loop {
                 std::thread::park();

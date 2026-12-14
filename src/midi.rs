@@ -16,6 +16,9 @@ pub mod cc {
     pub const ALL_NOTES_OFF: u8 = 123;
 }
 
+/// MIDI clock tick (a system real-time message, 24 per beat).
+pub const CLOCK: u8 = 0xF8;
+
 /// A decoded channel message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MidiMessage {

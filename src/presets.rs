@@ -13,7 +13,10 @@ use dsp::{ChorusSettings, DelaySettings, ReverbSettings};
 use serde::{Deserialize, Serialize};
 
 use crate::fx::{EqPatch, FxPatch};
-use crate::patch::{FilterKind, FilterPatch, OscPatch, Patch, PlayMode};
+use crate::learn::MidiMap;
+use crate::patch::{
+    DEFAULT_TEMPO, FilterKind, FilterPatch, OscPatch, Patch, PlayMode, TEMPO_RANGE,
+};
 
 /// Longest preset name, characters.
 pub const MAX_NAME: usize = 48;
@@ -145,6 +148,10 @@ pub struct Config {
     /// Sound buffer asked of PipeWire, frames: small = little delay between the keys and
     /// the sound. Doubled by itself when the computer cannot keep up.
     pub buffer: u32,
+    /// Tempo for an LFO locked to it, BPM (MIDI clock overrides it while it ticks).
+    pub tempo_bpm: f32,
+    /// Controllers of the keyboard and the knobs they turn (MIDI learn).
+    pub midi_map: MidiMap,
 }
 
 impl Default for Config {
@@ -157,6 +164,8 @@ impl Default for Config {
             mix_db: 0.0,
             self_db: 0.0,
             buffer: 128,
+            tempo_bpm: DEFAULT_TEMPO,
+            midi_map: MidiMap::default(),
         }
     }
 }
@@ -191,6 +200,13 @@ impl Config {
                 .buffer
                 .clamp(MIN_BUFFER, MAX_BUFFER)
                 .next_power_of_two(),
+            tempo_bpm: crate::patch::fix(
+                self.tempo_bpm,
+                DEFAULT_TEMPO,
+                TEMPO_RANGE.0,
+                TEMPO_RANGE.1,
+            ),
+            midi_map: self.midi_map.clone(),
         }
     }
 

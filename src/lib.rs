@@ -9,6 +9,7 @@
 
 pub mod engine;
 pub mod fx;
+pub mod learn;
 pub mod midi;
 pub mod patch;
 pub mod presets;

@@ -13,11 +13,18 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use crate::fx::Effects;
 use crate::midi::{self, MidiMessage};
 use crate::patch::Patch;
+use crate::patch::TEMPO_RANGE;
 use crate::synth::Synth;
 
 /// Queue lengths: commands are rare, status comes once per period.
 const COMMANDS: usize = 256;
 const STATUSES: usize = 64;
+/// Controller changes waiting for the window (MIDI learn).
+const CONTROLS: usize = 512;
+/// MIDI clock: ticks per beat.
+const CLOCK_PPQ: f32 = 24.0;
+/// Without a clock tick for this long, the window's tempo is used again, seconds.
+const CLOCK_TIMEOUT_S: f32 = 0.5;
 /// Reverb units on their way (both directions).
 const UNITS: usize = 8;
 /// Fewest time between two reverb rebuilds (while a knob is being dragged).
@@ -32,6 +39,8 @@ pub enum Command {
     Patch(Patch),
     /// A message as if from the keyboard (the on-screen keys, "panic").
     Midi(MidiMessage),
+    /// The tempo set in the window, BPM (used while no MIDI clock comes in).
+    Tempo(f32),
 }
 
 /// From the audio thread to the window, once per processed block.
@@ -45,6 +54,10 @@ pub struct Status {
     pub limiter: f32,
     /// MIDI messages received from the hardware so far (wraps).
     pub midi: u32,
+    /// Tempo in use, BPM.
+    pub tempo: f32,
+    /// The tempo comes from MIDI clock.
+    pub clock: bool,
 }
 
 impl Default for Status {
@@ -54,6 +67,8 @@ impl Default for Status {
             peak: 0.0,
             limiter: 1.0,
             midi: 0,
+            tempo: crate::patch::DEFAULT_TEMPO,
+            clock: false,
         }
     }
 }
@@ -66,7 +81,63 @@ pub struct Engine {
     status: Producer<Status>,
     units: Consumer<Box<ReverbUnit>>,
     spent: Producer<Box<ReverbUnit>>,
+    controls: Producer<(u8, u8)>,
+    sample_rate: f32,
     midi: u32,
+    /// Samples processed so far.
+    now: u64,
+    /// Tempo set in the window.
+    tempo: f32,
+    clock: Clock,
+}
+
+/// Tempo measured from MIDI clock ticks (24 per beat): the mean tick interval over the
+/// last beat, so JACK's jitter averages out and a new tempo is right within a beat.
+#[derive(Default)]
+struct Clock {
+    /// Sample of the last tick.
+    last: Option<u64>,
+    /// Recent intervals, samples (a ring).
+    intervals: [f32; CLOCK_PPQ as usize],
+    /// Intervals in the ring (up to its length) and where the next one goes.
+    count: usize,
+    next: usize,
+}
+
+impl Clock {
+    /// A tick at sample `at`.
+    fn tick(&mut self, at: u64, sample_rate: f32) {
+        if let Some(last) = self.last {
+            let d = at.saturating_sub(last) as f32;
+            // Ticks for 20..=300 BPM; anything else (a stop, a jump) starts over.
+            let (lo, hi) = (
+                sample_rate * 60.0 / (TEMPO_RANGE.1 * CLOCK_PPQ),
+                sample_rate * 60.0 / (TEMPO_RANGE.0 * CLOCK_PPQ),
+            );
+            if (lo * 0.9..=hi * 1.1).contains(&d) {
+                self.intervals[self.next] = d;
+                self.next = (self.next + 1) % self.intervals.len();
+                self.count = (self.count + 1).min(self.intervals.len());
+            } else {
+                self.count = 0;
+            }
+        }
+        self.last = Some(at);
+    }
+
+    /// The clock's tempo, if ticks come in.
+    fn bpm(&self, now: u64, sample_rate: f32) -> Option<f32> {
+        let last = self.last?;
+        if now.saturating_sub(last) as f32 > CLOCK_TIMEOUT_S * sample_rate {
+            return None;
+        }
+        // A few ticks are enough to start; the window keeps its tempo until then.
+        if self.count < 6 {
+            return None;
+        }
+        let mean = self.intervals[..self.count].iter().sum::<f32>() / self.count as f32;
+        Some(sample_rate * 60.0 / (mean * CLOCK_PPQ))
+    }
 }
 
 /// The window's half.
@@ -76,6 +147,7 @@ pub struct Remote {
     status: Consumer<Status>,
     units: Producer<Box<ReverbUnit>>,
     spent: Consumer<Box<ReverbUnit>>,
+    controls: Consumer<(u8, u8)>,
     /// Reverb settings last built.
     reverb: ReverbSettings,
     /// Settings waiting for their turn to be built.
@@ -89,6 +161,7 @@ pub fn engine(sample_rate: u32, patch: &Patch) -> (Engine, Remote) {
     let (sp, sc) = RingBuffer::new(STATUSES);
     let (up, uc) = RingBuffer::new(UNITS);
     let (xp, xc) = RingBuffer::new(UNITS);
+    let (kp, kc) = RingBuffer::new(CONTROLS);
     let patch = patch.clamped();
     let mut synth = Synth::new(sample_rate);
     synth.set_patch(&patch);
@@ -101,7 +174,12 @@ pub fn engine(sample_rate: u32, patch: &Patch) -> (Engine, Remote) {
             status: sp,
             units: uc,
             spent: xp,
+            controls: kp,
+            sample_rate: sample_rate.max(1) as f32,
             midi: 0,
+            now: 0,
+            tempo: crate::patch::DEFAULT_TEMPO,
+            clock: Clock::default(),
         },
         Remote {
             sample_rate,
@@ -109,6 +187,7 @@ pub fn engine(sample_rate: u32, patch: &Patch) -> (Engine, Remote) {
             status: sc,
             units: up,
             spent: xc,
+            controls: kc,
             reverb: patch.fx.reverb,
             pending: None,
             built_at: None,
@@ -143,6 +222,7 @@ impl Engine {
                     self.fx.set(&p.fx);
                 }
                 Command::Midi(m) => self.synth.handle(m),
+                Command::Tempo(bpm) => self.tempo = bpm,
             }
         }
         // A unit is taken only when there is room to send back the one it replaces
@@ -162,16 +242,26 @@ impl Engine {
         let (out, right) = (&mut left[..n], &mut right[..n]);
         out.fill(0.0);
         let mut pos = 0;
+        let sr = self.sample_rate;
+        self.follow_tempo(sr);
         for (time, bytes) in events {
             let at = time.clamp(pos, out.len());
             self.synth.render(&mut out[pos..at]);
             pos = at;
-            if let Some(msg) = midi::parse(bytes) {
+            if bytes == [midi::CLOCK] {
+                self.clock.tick(self.now + at as u64, sr);
+                self.follow_tempo(sr);
+            } else if let Some(msg) = midi::parse(bytes) {
                 self.midi = self.midi.wrapping_add(1);
+                if let MidiMessage::Control { controller, value } = msg {
+                    // For MIDI learn; a full queue (window not reading) drops it.
+                    let _ = self.controls.push((controller, value));
+                }
                 self.synth.handle(msg);
             }
         }
         self.synth.render(&mut out[pos..]);
+        self.now += n as u64;
         self.fx.process(out, right);
         let peak = out
             .iter()
@@ -183,7 +273,15 @@ impl Engine {
             peak,
             limiter: self.fx.take_reduction(),
             midi: self.midi,
+            tempo: self.synth.tempo(),
+            clock: self.clock.bpm(self.now, sr).is_some(),
         });
+    }
+
+    /// The clock's tempo while it ticks, else the window's.
+    fn follow_tempo(&mut self, sample_rate: f32) {
+        let bpm = self.clock.bpm(self.now, sample_rate).unwrap_or(self.tempo);
+        self.synth.set_tempo(bpm);
     }
 
     fn give_back(&mut self, unit: Box<ReverbUnit>) {
@@ -220,6 +318,11 @@ impl Remote {
             self.pending = None;
             self.built_at = Some(Instant::now());
         }
+    }
+
+    /// The next controller change from the hardware (number, value), for MIDI learn.
+    pub fn next_control(&mut self) -> Option<(u8, u8)> {
+        self.controls.pop().ok()
     }
 
     /// The statuses since the last call, merged: latest voices and MIDI count, highest

@@ -37,6 +37,20 @@ Wind. Własne zapisują się jako JSON w `~/.config/kcompanion/presets/`. Ostatn
 (patch i nazwa presetu) jest w `~/.config/kcompanion/config.json`; zapisuje się 2 s po
 zmianie i przy zamknięciu okna.
 
+## MIDI learn i tempo
+
+Prawy klik na suwaku → „Ucz MIDI”, potem przekręć gałkę na klawiaturze: od tej chwili
+ten kontroler (CC) kręci suwakiem w całym jego zakresie, a przy nazwie suwaka widać
+numer, np. „Odcięcie · CC74”. Jedna gałka steruje jednym suwakiem. Esc albo „Anuluj”
+przerywa uczenie, „Zapomnij CC…” w tym samym menu usuwa przypisanie. Przypisania
+należą do klawiatury, nie do presetu: są w `config.json`.
+
+LFO może iść w tempie: pole „Synchro” (od 4 taktów do 1/32, z triolami i 1/8 z kropką)
+zamiast tempa w Hz. Tempo ustawia się w pasku u góry (BPM). Gdy klawiatura albo inny
+program wysyła zegar MIDI, tempo idzie za nim (pasek pokazuje „Zegar MIDI”), a po
+pół sekundzie ciszy wraca do ustawionego. LFO każdego głosu startuje od nowa z każdą
+nutą, więc tempo wyznacza jego szybkość, nie położenie w takcie.
+
 ## Węzeł sieciowy
 
 Jak gcompanion: kcompanion sam znajduje recordery w sieci lokalnej (pasek u góry okna,
@@ -47,7 +61,8 @@ NAGRYWANIE) z zegarem. Nazwa węzła (domyślnie nazwa komputera), ostatnia sesj
 i głośności zapisują się w `config.json`; po ponownym uruchomieniu kcompanion sam
 dołącza do tej samej sesji.
 
-Stan: etap 10f - efekty i limiter. Dalej: MIDI learn, LFO zsynchronizowane z tempem.
+Stan: etap 10g - MIDI learn i LFO w tempie. Dalej: próby na prawdziwym sprzęcie; tempo z recordera,
+gdy protokół je przeniesie.
 
 ## Uruchomienie
 

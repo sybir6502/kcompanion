@@ -9,8 +9,8 @@
 //! ```
 
 use dsp::synth::{
-    Drift, Envelope, Ladder, LadderMode, Lfo, Noise, NoiseColor, Oscillator, Stage, SubOscillator,
-    Svf, SvfMode, Wave, note_to_hz,
+    Drift, Envelope, Ladder, LadderMode, Lfo, LfoSettings, Noise, NoiseColor, Oscillator, Stage,
+    SubOscillator, Svf, SvfMode, Wave, note_to_hz,
 };
 
 use crate::patch::{FilterKind, OSCILLATORS, Patch};
@@ -115,6 +115,11 @@ impl Voice {
         } else {
             1.0
         };
+    }
+
+    /// Replaces the LFO settings (a tempo change); the cycle goes on.
+    pub fn set_lfo(&mut self, settings: &LfoSettings) {
+        self.lfo.set(settings);
     }
 
     /// Starts `note` (velocity 0..=1). `legato`: the key is pressed while another is

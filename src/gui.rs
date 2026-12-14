@@ -7,18 +7,18 @@ mod network;
 
 pub(crate) use network::host_name;
 
-use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use dsp::synth::envelope::{ATTACK_RANGE, DECAY_RANGE};
-use dsp::synth::lfo::{MAX_DELAY_S, RATE_RANGE};
 use dsp::synth::{EnvelopeSettings, LfoShape, NoiseColor, Wave};
 use eframe::egui::{self, Color32, Key, RichText, Sense, Stroke, Vec2};
 use kcompanion::engine::{Command, Remote, Status};
-use kcompanion::fx::{EQ_MAX_DB, EQ_MID_HZ, EqPatch};
+use kcompanion::fx::EqPatch;
+use kcompanion::learn::{MidiMap, Param};
 use kcompanion::midi::{MidiMessage, cc};
-use kcompanion::patch::{FilterKind, MAX_UNISON, MAX_VOICES, OscPatch, Patch, PlayMode};
+use kcompanion::patch::{
+    FilterKind, LfoSync, MAX_UNISON, MAX_VOICES, OscPatch, Patch, PlayMode, TEMPO_RANGE,
+};
 use kcompanion::presets::{Config, Preset, Store, factory, valid_name};
 
 use crate::audio::Audio;
@@ -27,13 +27,8 @@ use crate::link::Link;
 
 /// Width of a knob group.
 const GROUP_W: f32 = 250.0;
-/// Knob ranges of the effects (from `dsp`).
-const CHORUS_RATE: (f32, f32) = (dsp::modulation::MIN_RATE_HZ, dsp::modulation::MAX_RATE_HZ);
-const DELAY_MS: (f32, f32) = (dsp::delay::MIN_TIME_MS, dsp::delay::MAX_TIME_MS);
-const DELAY_FEEDBACK: f32 = dsp::delay::MAX_FEEDBACK;
-const DAMPING_HZ: (f32, f32) = (dsp::delay::MIN_DAMPING_HZ, dsp::delay::MAX_DAMPING_HZ);
-const ROOM_M: (f32, f32) = (dsp::reverb::MIN_ROOM_M, dsp::reverb::MAX_ROOM_M);
-const REVERB_S: (f32, f32) = (dsp::reverb::MIN_TIME_S, dsp::reverb::MAX_TIME_S);
+/// Label colour of a knob waiting for a controller.
+const LEARN_COLOR: Color32 = Color32::from_rgb(240, 170, 60);
 /// Keys on screen: two octaves and the top C.
 const KEYS: u8 = 25;
 /// Computer keys for one octave and the next C, starting at the keyboard's base note.
@@ -91,6 +86,10 @@ struct App {
     peak_hold: (f32, Instant),
     /// Strongest limiting lately (lowest gain) and when it was seen.
     limit_hold: (f32, Instant),
+    /// The knob waiting for a controller (MIDI learn).
+    learning: Option<Param>,
+    /// Tempo last sent to the audio thread.
+    sent_tempo: f32,
     midi_seen: (u32, Instant),
     /// Lowest note of the on-screen keyboard.
     base: u8,
@@ -179,6 +178,8 @@ pub fn run(
                 status: Status::default(),
                 peak_hold: (0.0, Instant::now()),
                 limit_hold: (1.0, Instant::now()),
+                learning: None,
+                sent_tempo: f32::NAN,
                 midi_seen: (0, Instant::now() - MIDI_LIGHT),
                 base: 48,
                 mouse_note: None,
@@ -278,6 +279,19 @@ impl App {
         }
         if self.status.midi != self.midi_seen.0 {
             self.midi_seen = (self.status.midi, now);
+        }
+        while let Some((cc, value)) = self.remote.next_control() {
+            if let Some(param) = self.learning.take() {
+                self.settings.midi_map.assign(cc, param);
+                self.message = format!("CC{cc} kręci teraz: {}", param.info().name);
+            } else {
+                self.settings.midi_map.apply(&mut self.patch, cc, value);
+            }
+        }
+        if self.settings.tempo_bpm != self.sent_tempo
+            && self.remote.send(Command::Tempo(self.settings.tempo_bpm))
+        {
+            self.sent_tempo = self.settings.tempo_bpm;
         }
     }
 
@@ -519,24 +533,48 @@ impl App {
         );
         ui.separator();
         ui.label(format!("Głosy: {}", self.status.voices));
+        ui.separator();
+        if self.status.clock {
+            ui.label(RichText::new(format!("{:.1} BPM", self.status.tempo)).strong())
+                .on_hover_text("Tempo z zegara MIDI (klawiatura albo inny program).");
+            ui.label("Zegar MIDI:");
+        } else {
+            ui.add(
+                egui::DragValue::new(&mut self.settings.tempo_bpm)
+                    .range(TEMPO_RANGE.0..=TEMPO_RANGE.1)
+                    .speed(0.2)
+                    .max_decimals(1)
+                    .suffix(" BPM"),
+            )
+            .on_hover_text(
+                "Tempo dla LFO zsynchronizowanego z nutami. Gdy klawiatura wysyła zegar \
+                 MIDI, tempo idzie za nim.",
+            );
+            ui.label("Tempo");
+        }
     }
 
     // ---- knobs ----
 
     fn knobs(&mut self, ui: &mut egui::Ui) {
         let p = &mut self.patch;
+        let l = &mut Learn {
+            map: &mut self.settings.midi_map,
+            waiting: &mut self.learning,
+        };
+        let bpm = self.status.tempo;
         ui.horizontal_top(|ui| {
             for (i, o) in p.osc.iter_mut().enumerate() {
-                group(ui, &format!("VCO {}", i + 1), |ui| osc_knobs(ui, o));
+                group(ui, &format!("VCO {}", i + 1), |ui| osc_knobs(ui, l, i, o));
             }
             group(ui, "Sub, szum, modulacje", |ui| {
-                slider(ui, "Sub", &mut p.sub_level, 0.0..=1.0, "", false);
+                knob(ui, l, "Sub", Param::Sub, &mut p.sub_level);
                 ui.horizontal(|ui| {
                     ui.label("Sub w dół");
                     ui.selectable_value(&mut p.sub_octaves, 1, "1 okt.");
                     ui.selectable_value(&mut p.sub_octaves, 2, "2 okt.");
                 });
-                slider(ui, "Szum", &mut p.noise_level, 0.0..=1.0, "", false);
+                knob(ui, l, "Szum", Param::Noise, &mut p.noise_level);
                 ui.horizontal(|ui| {
                     ui.label("Barwa szumu");
                     ui.selectable_value(&mut p.noise_color, NoiseColor::White, "biały");
@@ -544,7 +582,7 @@ impl App {
                 });
                 ui.separator();
                 ui.checkbox(&mut p.sync, "Sync VCO 2 do VCO 1");
-                slider(ui, "FM z VCO 3", &mut p.fm, 0.0..=1.0, "", false);
+                knob(ui, l, "FM z VCO 3", Param::Fm, &mut p.fm);
             });
         });
         ui.horizontal_top(|ui| {
@@ -564,43 +602,28 @@ impl App {
                             ui.selectable_value(&mut f.kind, k, filter_name(k));
                         }
                     });
-                slider(
-                    ui,
-                    "Odcięcie",
-                    &mut f.cutoff_hz,
-                    20.0..=20_000.0,
-                    " Hz",
-                    true,
-                );
-                slider(ui, "Rezonans", &mut f.resonance, 0.0..=1.0, "", false);
+                knob(ui, l, "Odcięcie", Param::Cutoff, &mut f.cutoff_hz);
+                knob(ui, l, "Rezonans", Param::Resonance, &mut f.resonance);
                 if matches!(f.kind, FilterKind::Ladder24 | FilterKind::Ladder12) {
-                    slider(ui, "Przester", &mut f.drive, 0.1..=10.0, "", true);
+                    knob(ui, l, "Przester", Param::Drive, &mut f.drive);
                 }
-                slider(
+                knob(ui, l, "Obwiednia", Param::FilterEnv, &mut f.env_octaves);
+                knob(ui, l, "Klawiatura", Param::KeyTrack, &mut f.key_track);
+                knob(ui, l, "LFO", Param::FilterLfo, &mut f.lfo_octaves);
+                knob(
                     ui,
-                    "Obwiednia",
-                    &mut f.env_octaves,
-                    -8.0..=8.0,
-                    " okt.",
-                    false,
-                );
-                slider(ui, "Klawiatura", &mut f.key_track, 0.0..=1.0, "", false);
-                slider(ui, "LFO", &mut f.lfo_octaves, 0.0..=4.0, " okt.", false);
-                slider(
-                    ui,
+                    l,
                     "Dynamika",
+                    Param::FilterVelocity,
                     &mut f.velocity_octaves,
-                    0.0..=4.0,
-                    " okt.",
-                    false,
                 );
             });
             group(ui, "Obwiednia filtra", |ui| {
-                envelope_knobs(ui, &mut p.filter_env)
+                envelope_knobs(ui, l, &mut p.filter_env, FILTER_ENV)
             });
             group(ui, "Wzmacniacz (VCA)", |ui| {
-                envelope_knobs(ui, &mut p.amp_env);
-                slider(ui, "Dynamika", &mut p.velocity, 0.0..=1.0, "", false);
+                envelope_knobs(ui, l, &mut p.amp_env, AMP_ENV);
+                knob(ui, l, "Dynamika", Param::Velocity, &mut p.velocity);
             });
             group(ui, "LFO", |ui| {
                 egui::ComboBox::from_id_salt("lfo")
@@ -618,39 +641,40 @@ impl App {
                             ui.selectable_value(&mut p.lfo.shape, s, lfo_name(s));
                         }
                     });
-                slider(
-                    ui,
-                    "Tempo",
-                    &mut p.lfo.rate_hz,
-                    RATE_RANGE.0..=RATE_RANGE.1,
-                    " Hz",
-                    true,
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("lfo_sync")
+                        .selected_text(p.lfo_sync.label())
+                        .height(600.0)
+                        .show_ui(ui, |ui| {
+                            for s in LfoSync::ALL {
+                                ui.selectable_value(&mut p.lfo_sync, s, s.label());
+                            }
+                        });
+                    ui.label("Synchro");
+                })
+                .response
+                .on_hover_text(
+                    "Wartość nuty: jeden cykl LFO na tyle taktu, w tempie z paska u góry \
+                     (albo z zegara MIDI klawiatury).",
                 );
-                slider(
+                match p.lfo_sync.rate_hz(bpm) {
+                    Some(rate) => {
+                        ui.label(
+                            RichText::new(format!("Tempo: {rate:.2} Hz przy {bpm:.1} BPM")).weak(),
+                        );
+                    }
+                    None => knob(ui, l, "Tempo", Param::LfoRate, &mut p.lfo.rate_hz),
+                }
+                knob(ui, l, "Wejście", Param::LfoDelay, &mut p.lfo.delay_s);
+                knob(ui, l, "Vibrato", Param::Vibrato, &mut p.lfo_pitch_cents);
+                knob(
                     ui,
-                    "Wejście",
-                    &mut p.lfo.delay_s,
-                    0.0..=MAX_DELAY_S,
-                    " s",
-                    false,
-                );
-                slider(
-                    ui,
-                    "Vibrato",
-                    &mut p.lfo_pitch_cents,
-                    0.0..=1200.0,
-                    " ct",
-                    true,
-                );
-                slider(
-                    ui,
+                    l,
                     "Kółko",
+                    Param::WheelVibrato,
                     &mut p.wheel_pitch_cents,
-                    0.0..=1200.0,
-                    " ct",
-                    true,
                 );
-                slider(ui, "PWM", &mut p.lfo_width, 0.0..=0.45, "", false);
+                knob(ui, l, "PWM", Param::Pwm, &mut p.lfo_width);
             });
         });
         ui.horizontal_top(|ui| {
@@ -672,46 +696,30 @@ impl App {
                             egui::Slider::new(&mut p.unison_voices, 2..=MAX_UNISON as u8)
                                 .text("Głosy"),
                         );
-                        slider(
+                        knob(
                             ui,
+                            l,
                             "Rozstrojenie",
+                            Param::UnisonDetune,
                             &mut p.unison_detune_cents,
-                            0.0..=100.0,
-                            " ct",
-                            false,
                         );
                     }
                 }
-                slider(ui, "Portamento", &mut p.glide_s, 0.0..=5.0, " s", false);
+                knob(ui, l, "Portamento", Param::Glide, &mut p.glide_s);
             });
             group(ui, "Ogólne", |ui| {
-                slider(
-                    ui,
-                    "Pitch bend",
-                    &mut p.bend_semitones,
-                    0.0..=24.0,
-                    " pt",
-                    false,
-                );
-                slider(ui, "Dryf", &mut p.drift_cents, 0.0..=20.0, " ct", false);
-                slider(ui, "Głośność", &mut p.volume, 0.0..=1.0, "", false);
+                knob(ui, l, "Pitch bend", Param::Bend, &mut p.bend_semitones);
+                knob(ui, l, "Dryf", Param::Drift, &mut p.drift_cents);
+                knob(ui, l, "Głośność", Param::Volume, &mut p.volume);
             });
         });
         let fx = &mut p.fx;
         ui.horizontal_top(|ui| {
             group(ui, "Korektor", |ui| {
-                let db = -EQ_MAX_DB..=EQ_MAX_DB;
-                slider(ui, "Bas", &mut fx.eq.low_db, db.clone(), " dB", false);
-                slider(ui, "Środek", &mut fx.eq.mid_db, db.clone(), " dB", false);
-                slider(
-                    ui,
-                    "Częst. środka",
-                    &mut fx.eq.mid_hz,
-                    EQ_MID_HZ.0..=EQ_MID_HZ.1,
-                    " Hz",
-                    true,
-                );
-                slider(ui, "Góra", &mut fx.eq.high_db, db, " dB", false);
+                knob(ui, l, "Bas", Param::EqLow, &mut fx.eq.low_db);
+                knob(ui, l, "Środek", Param::EqMid, &mut fx.eq.mid_db);
+                knob(ui, l, "Częst. środka", Param::EqMidHz, &mut fx.eq.mid_hz);
+                knob(ui, l, "Góra", Param::EqHigh, &mut fx.eq.high_db);
                 if ui.button("Płasko").clicked() {
                     fx.eq = EqPatch::default();
                 }
@@ -720,65 +728,30 @@ impl App {
                 ui.checkbox(&mut fx.chorus_on, "Włączony");
                 ui.add_enabled_ui(fx.chorus_on, |ui| {
                     let c = &mut fx.chorus;
-                    slider(
-                        ui,
-                        "Tempo",
-                        &mut c.rate_hz,
-                        CHORUS_RATE.0..=CHORUS_RATE.1,
-                        " Hz",
-                        true,
-                    );
-                    slider(ui, "Głębokość", &mut c.depth, 0.0..=1.0, "", false);
-                    slider(ui, "Mieszanie", &mut c.mix, 0.0..=1.0, "", false);
+                    knob(ui, l, "Tempo", Param::ChorusRate, &mut c.rate_hz);
+                    knob(ui, l, "Głębokość", Param::ChorusDepth, &mut c.depth);
+                    knob(ui, l, "Mieszanie", Param::ChorusMix, &mut c.mix);
                 });
             });
             group(ui, "Echo", |ui| {
                 ui.checkbox(&mut fx.delay_on, "Włączone");
                 ui.add_enabled_ui(fx.delay_on, |ui| {
                     let d = &mut fx.delay;
-                    slider(
-                        ui,
-                        "Czas",
-                        &mut d.time_ms,
-                        DELAY_MS.0..=DELAY_MS.1,
-                        " ms",
-                        true,
-                    );
-                    slider(
-                        ui,
-                        "Powtórzenia",
-                        &mut d.feedback,
-                        0.0..=DELAY_FEEDBACK,
-                        "",
-                        false,
-                    );
-                    slider(
-                        ui,
-                        "Tłumienie",
-                        &mut d.damping_hz,
-                        DAMPING_HZ.0..=DAMPING_HZ.1,
-                        " Hz",
-                        true,
-                    );
+                    knob(ui, l, "Czas", Param::DelayTime, &mut d.time_ms);
+                    knob(ui, l, "Powtórzenia", Param::DelayFeedback, &mut d.feedback);
+                    knob(ui, l, "Tłumienie", Param::DelayDamping, &mut d.damping_hz);
                     ui.checkbox(&mut d.ping_pong, "Ping-pong (lewo-prawo)");
-                    slider(ui, "Poziom", &mut fx.delay_mix, 0.0..=1.0, "", false);
+                    knob(ui, l, "Poziom", Param::DelayMix, &mut fx.delay_mix);
                 });
             });
             group(ui, "Pogłos", |ui| {
                 ui.checkbox(&mut fx.reverb_on, "Włączony");
                 ui.add_enabled_ui(fx.reverb_on, |ui| {
                     let r = &mut fx.reverb;
-                    slider(ui, "Sala", &mut r.room_m, ROOM_M.0..=ROOM_M.1, " m", false);
-                    slider(
-                        ui,
-                        "Czas",
-                        &mut r.time_s,
-                        REVERB_S.0..=REVERB_S.1,
-                        " s",
-                        true,
-                    );
-                    slider(ui, "Tłumienie", &mut r.damping, 0.0..=1.0, "", false);
-                    slider(ui, "Poziom", &mut fx.reverb_mix, 0.0..=1.0, "", false);
+                    knob(ui, l, "Sala", Param::ReverbRoom, &mut r.room_m);
+                    knob(ui, l, "Czas", Param::ReverbTime, &mut r.time_s);
+                    knob(ui, l, "Tłumienie", Param::ReverbDamping, &mut r.damping);
+                    knob(ui, l, "Poziom", Param::ReverbMix, &mut fx.reverb_mix);
                 });
             });
         });
@@ -855,7 +828,19 @@ impl App {
                 )
                 .weak(),
             );
-            if !self.message.is_empty() {
+            if let Some(param) = self.learning {
+                ui.separator();
+                ui.label(
+                    RichText::new(format!(
+                        "Przekręć gałkę na klawiaturze MIDI: {}",
+                        param.info().name
+                    ))
+                    .color(LEARN_COLOR),
+                );
+                if ui.button("Anuluj").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    self.learning = None;
+                }
+            } else if !self.message.is_empty() {
                 ui.separator();
                 ui.label(&self.message);
             }
@@ -958,24 +943,81 @@ fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-fn slider(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &mut f32,
-    range: RangeInclusive<f32>,
-    suffix: &str,
-    log: bool,
-) {
-    ui.add(
-        egui::Slider::new(value, range)
-            .text(label)
-            .suffix(suffix)
-            .logarithmic(log)
-            .max_decimals(if log { 3 } else { 2 }),
-    );
+/// MIDI learn as the knobs see it: the map and the knob waiting for a controller.
+struct Learn<'a> {
+    map: &'a mut MidiMap,
+    waiting: &'a mut Option<Param>,
 }
 
-fn osc_knobs(ui: &mut egui::Ui, o: &mut OscPatch) {
+/// A slider for a patch knob, with its range from [`Param`]. A right click offers MIDI
+/// learn; the controller turning it shows after the label.
+fn knob(ui: &mut egui::Ui, l: &mut Learn, label: &str, param: Param, value: &mut f32) {
+    let info = param.info();
+    let cc = l.map.cc(param);
+    let waiting = *l.waiting == Some(param);
+    let text = if waiting {
+        RichText::new(format!("{label} · kręć…")).color(LEARN_COLOR)
+    } else if let Some(cc) = cc {
+        RichText::new(format!("{label} · CC{cc}"))
+    } else {
+        RichText::new(label)
+    };
+    let before = *value;
+    let response = ui
+        .add(
+            egui::Slider::new(value, info.lo..=info.hi)
+                .text(text)
+                .suffix(info.suffix)
+                .logarithmic(info.log)
+                .max_decimals(if info.hi >= 1000.0 {
+                    0
+                } else if info.log {
+                    3
+                } else {
+                    2
+                }),
+        )
+        // A slider only senses drags; the menu needs clicks.
+        .interact(Sense::click());
+    // The right button opens the menu; it must not move the knob (a slider follows any
+    // button).
+    let secondary = ui.input(|i| {
+        i.pointer.button_down(egui::PointerButton::Secondary)
+            || i.pointer.button_released(egui::PointerButton::Secondary)
+    });
+    if secondary && response.contains_pointer() {
+        *value = before;
+    }
+    response.context_menu(|ui| {
+        ui.label(RichText::new(info.name).strong());
+        if waiting {
+            if ui.button("Anuluj uczenie").clicked() {
+                *l.waiting = None;
+                ui.close();
+            }
+        } else if ui
+            .button("Ucz MIDI: potem przekręć gałkę na klawiaturze")
+            .clicked()
+        {
+            *l.waiting = Some(param);
+            ui.close();
+        }
+        if let Some(cc) = cc
+            && ui.button(format!("Zapomnij CC{cc}")).clicked()
+        {
+            l.map.forget(param);
+            ui.close();
+        }
+    });
+}
+
+fn osc_knobs(ui: &mut egui::Ui, l: &mut Learn, i: usize, o: &mut OscPatch) {
+    const PARAMS: [[Param; 3]; 3] = [
+        [Param::Osc1Cents, Param::Osc1Level, Param::Osc1Width],
+        [Param::Osc2Cents, Param::Osc2Level, Param::Osc2Width],
+        [Param::Osc3Cents, Param::Osc3Level, Param::Osc3Width],
+    ];
+    let [cents, level, width] = PARAMS[i.min(2)];
     ui.horizontal(|ui| {
         for w in [Wave::Sine, Wave::Triangle, Wave::Saw, Wave::Pulse] {
             ui.selectable_value(&mut o.wave, w, wave_name(w));
@@ -983,39 +1025,33 @@ fn osc_knobs(ui: &mut egui::Ui, o: &mut OscPatch) {
     });
     ui.add(egui::Slider::new(&mut o.octave, -3..=3).text("Oktawa"));
     ui.add(egui::Slider::new(&mut o.semitones, -12..=12).text("Półtony"));
-    slider(ui, "Centy", &mut o.cents, -100.0..=100.0, "", false);
-    slider(ui, "Poziom", &mut o.level, 0.0..=1.0, "", false);
+    knob(ui, l, "Centy", cents, &mut o.cents);
+    knob(ui, l, "Poziom", level, &mut o.level);
     ui.add_enabled_ui(o.wave == Wave::Pulse, |ui| {
-        slider(ui, "Szerokość", &mut o.width, 0.05..=0.95, "", false);
+        knob(ui, l, "Szerokość", width, &mut o.width);
     });
 }
 
-fn envelope_knobs(ui: &mut egui::Ui, e: &mut EnvelopeSettings) {
-    slider(
-        ui,
-        "Atak",
-        &mut e.attack_s,
-        ATTACK_RANGE.0..=ATTACK_RANGE.1,
-        " s",
-        true,
-    );
-    slider(
-        ui,
-        "Opadanie",
-        &mut e.decay_s,
-        DECAY_RANGE.0..=DECAY_RANGE.1,
-        " s",
-        true,
-    );
-    slider(ui, "Podtrzymanie", &mut e.sustain, 0.0..=1.0, "", false);
-    slider(
-        ui,
-        "Wybrzmienie",
-        &mut e.release_s,
-        DECAY_RANGE.0..=DECAY_RANGE.1,
-        " s",
-        true,
-    );
+/// Knobs of the filter envelope and the amplifier envelope.
+const FILTER_ENV: [Param; 4] = [
+    Param::FilterAttack,
+    Param::FilterDecay,
+    Param::FilterSustain,
+    Param::FilterRelease,
+];
+const AMP_ENV: [Param; 4] = [
+    Param::AmpAttack,
+    Param::AmpDecay,
+    Param::AmpSustain,
+    Param::AmpRelease,
+];
+
+fn envelope_knobs(ui: &mut egui::Ui, l: &mut Learn, e: &mut EnvelopeSettings, params: [Param; 4]) {
+    let [a, d, s, r] = params;
+    knob(ui, l, "Atak", a, &mut e.attack_s);
+    knob(ui, l, "Opadanie", d, &mut e.decay_s);
+    knob(ui, l, "Podtrzymanie", s, &mut e.sustain);
+    knob(ui, l, "Wybrzmienie", r, &mut e.release_s);
 }
 
 fn wave_name(w: Wave) -> &'static str {

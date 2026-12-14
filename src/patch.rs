@@ -81,6 +81,110 @@ pub enum PlayMode {
     Unison,
 }
 
+/// LFO rate locked to the tempo: one cycle per note value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LfoSync {
+    /// Free: the rate knob in Hz.
+    #[default]
+    Off,
+    /// Four bars (16 beats).
+    Bars4,
+    /// Two bars.
+    Bars2,
+    /// One bar (whole note).
+    Whole,
+    /// Half note.
+    Half,
+    /// Half-note triplet.
+    HalfTriplet,
+    /// Quarter note (one beat).
+    Quarter,
+    /// Dotted eighth.
+    EighthDotted,
+    /// Quarter-note triplet.
+    QuarterTriplet,
+    /// Eighth note.
+    Eighth,
+    /// Eighth-note triplet.
+    EighthTriplet,
+    /// Sixteenth note.
+    Sixteenth,
+    /// Sixteenth-note triplet.
+    SixteenthTriplet,
+    /// Thirty-second note.
+    ThirtySecond,
+}
+
+impl LfoSync {
+    /// Every value, slowest first.
+    pub const ALL: [LfoSync; 14] = [
+        LfoSync::Off,
+        LfoSync::Bars4,
+        LfoSync::Bars2,
+        LfoSync::Whole,
+        LfoSync::Half,
+        LfoSync::HalfTriplet,
+        LfoSync::Quarter,
+        LfoSync::EighthDotted,
+        LfoSync::QuarterTriplet,
+        LfoSync::Eighth,
+        LfoSync::EighthTriplet,
+        LfoSync::Sixteenth,
+        LfoSync::SixteenthTriplet,
+        LfoSync::ThirtySecond,
+    ];
+
+    /// Length of one cycle in beats (quarter notes); `None` when free.
+    pub fn beats(self) -> Option<f32> {
+        Some(match self {
+            LfoSync::Off => return None,
+            LfoSync::Bars4 => 16.0,
+            LfoSync::Bars2 => 8.0,
+            LfoSync::Whole => 4.0,
+            LfoSync::Half => 2.0,
+            LfoSync::HalfTriplet => 4.0 / 3.0,
+            LfoSync::Quarter => 1.0,
+            LfoSync::EighthDotted => 0.75,
+            LfoSync::QuarterTriplet => 2.0 / 3.0,
+            LfoSync::Eighth => 0.5,
+            LfoSync::EighthTriplet => 1.0 / 3.0,
+            LfoSync::Sixteenth => 0.25,
+            LfoSync::SixteenthTriplet => 1.0 / 6.0,
+            LfoSync::ThirtySecond => 0.125,
+        })
+    }
+
+    /// Rate in Hz at `bpm`; `None` when free.
+    pub fn rate_hz(self, bpm: f32) -> Option<f32> {
+        self.beats().map(|beats| bpm / 60.0 / beats)
+    }
+
+    /// As musicians write it.
+    pub fn label(self) -> &'static str {
+        match self {
+            LfoSync::Off => "wolne (Hz)",
+            LfoSync::Bars4 => "4 takty",
+            LfoSync::Bars2 => "2 takty",
+            LfoSync::Whole => "1/1",
+            LfoSync::Half => "1/2",
+            LfoSync::HalfTriplet => "1/2 T",
+            LfoSync::Quarter => "1/4",
+            LfoSync::EighthDotted => "1/8 .",
+            LfoSync::QuarterTriplet => "1/4 T",
+            LfoSync::Eighth => "1/8",
+            LfoSync::EighthTriplet => "1/8 T",
+            LfoSync::Sixteenth => "1/16",
+            LfoSync::SixteenthTriplet => "1/16 T",
+            LfoSync::ThirtySecond => "1/32",
+        }
+    }
+}
+
+/// Slowest and fastest tempo, BPM.
+pub const TEMPO_RANGE: (f32, f32) = (20.0, 300.0);
+/// Tempo when nothing else is known, BPM.
+pub const DEFAULT_TEMPO: f32 = 120.0;
+
 /// Filter type.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FilterKind {
@@ -188,6 +292,8 @@ pub struct Patch {
     pub velocity: f32,
     /// The LFO (one per voice, restarted at each note).
     pub lfo: LfoSettings,
+    /// LFO rate locked to the tempo (then `lfo.rate_hz` is not used).
+    pub lfo_sync: LfoSync,
     /// Vibrato by the LFO, cents, 0..=1200.
     pub lfo_pitch_cents: f32,
     /// Vibrato added by the mod wheel at full, cents, 0..=1200.
@@ -242,6 +348,7 @@ impl Default for Patch {
                 delay_s: 0.3,
                 ..LfoSettings::default()
             },
+            lfo_sync: LfoSync::Off,
             lfo_pitch_cents: 0.0,
             wheel_pitch_cents: 30.0,
             lfo_width: 0.0,
@@ -275,6 +382,7 @@ impl Patch {
             amp_env: self.amp_env.clamped(),
             velocity: fix(self.velocity, d.velocity, 0.0, 1.0),
             lfo: self.lfo.clamped(),
+            lfo_sync: self.lfo_sync,
             lfo_pitch_cents: fix(self.lfo_pitch_cents, d.lfo_pitch_cents, 0.0, 1200.0),
             wheel_pitch_cents: fix(self.wheel_pitch_cents, d.wheel_pitch_cents, 0.0, 1200.0),
             lfo_width: fix(self.lfo_width, d.lfo_width, 0.0, 0.45),

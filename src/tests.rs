@@ -663,3 +663,76 @@ fn engine_cost() {
     let share = start.elapsed().as_secs_f32() / seconds;
     println!("16 voices + effects: {:.1} % of one core", share * 100.0);
 }
+
+#[test]
+fn locked_lfo_follows_the_tempo() {
+    use crate::patch::LfoSync;
+    let mut s = Synth::new(FS);
+    let mut p = sine_patch();
+    p.lfo.rate_hz = 5.0;
+    p.lfo_sync = LfoSync::Eighth;
+    s.set_patch(&p);
+    assert!((s.lfo_rate_hz() - 4.0).abs() < 1e-4);
+    s.set_tempo(90.0);
+    assert!((s.lfo_rate_hz() - 3.0).abs() < 1e-4);
+    s.handle(on(60));
+    let _ = render(&mut s, 0.1);
+    // Tempo changes reach sounding voices without allocating.
+    assert_no_alloc(|| s.set_tempo(150.0));
+    assert!((s.lfo_rate_hz() - 5.0).abs() < 1e-4);
+    // Nonsense tempos are ignored or clamped.
+    s.set_tempo(f32::NAN);
+    s.set_tempo(1e6);
+    assert_eq!(s.tempo(), crate::patch::TEMPO_RANGE.1);
+    p.lfo_sync = LfoSync::Off;
+    s.set_patch(&p);
+    assert_eq!(s.lfo_rate_hz(), 5.0);
+    for sync in LfoSync::ALL {
+        let rate = sync.rate_hz(120.0).unwrap_or(1.0);
+        assert!(rate > 0.0 && rate <= 16.0, "{sync:?}");
+    }
+}
+
+#[test]
+fn engine_follows_midi_clock_and_falls_back_to_the_set_tempo() {
+    use crate::engine::{Command, engine};
+    let (mut e, mut remote) = engine(FS, &sine_patch());
+    remote.send(Command::Tempo(100.0));
+    let (mut l, mut r) = (vec![0.0; 128], vec![0.0; 128]);
+    e.process([], &mut l, &mut r);
+    let s = remote.poll().unwrap();
+    assert_eq!((s.tempo, s.clock), (100.0, false));
+    // Clock at 140 BPM (with a jittery tick every now and then) for 2 s.
+    let period = FS as f64 * 60.0 / (140.0 * 24.0);
+    let mut next = 0.0f64;
+    let mut sample = 128u64;
+    let tick = [crate::midi::CLOCK];
+    let mut last = crate::engine::Status::default();
+    let cc = [0xB0u8, 74, 10];
+    for block in 0..(2 * FS as u64 / 128) {
+        let mut events: Vec<(usize, &[u8])> = Vec::new();
+        while next < (sample + 128) as f64 {
+            let jitter = if block % 7 == 0 { 40.0 } else { 0.0 };
+            let at = ((next + jitter) as u64).clamp(sample, sample + 127);
+            events.push(((at - sample) as usize, &tick[..]));
+            next += period;
+        }
+        if block == 10 {
+            events.push((127, &cc[..]));
+        }
+        assert_no_alloc(|| e.process(events.iter().copied(), &mut l, &mut r));
+        sample += 128;
+        last = remote.poll().unwrap_or(last);
+    }
+    let s = last;
+    assert!(s.clock && (s.tempo - 140.0).abs() < 1.0, "{}", s.tempo);
+    assert_eq!(remote.next_control(), Some((74, 10)));
+    assert_eq!(remote.next_control(), None);
+    // The clock stops: back to the window's tempo.
+    for _ in 0..(FS / 128) {
+        e.process([], &mut l, &mut r);
+        last = remote.poll().unwrap_or(last);
+    }
+    let s = last;
+    assert_eq!((s.tempo, s.clock), (100.0, false));
+}
