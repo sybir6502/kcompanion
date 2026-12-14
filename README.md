@@ -47,6 +47,13 @@ Stan: etap 10e - węzeł sieciowy. Dalej: efekty, limiter, MIDI learn.
 sudo apt install libjack-jackd2-dev pipewire-jack
 ```
 
+Repozytorium recordera musi leżeć obok (`../recorder`), bo stamtąd pochodzą biblioteki
+`dsp` i `netaudio`:
+
+```bash
+git clone https://github.com/sybir6502/recorder ../recorder
+```
+
 ```bash
 cargo run --release
 ```

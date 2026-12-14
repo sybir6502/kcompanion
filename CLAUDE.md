@@ -3,8 +3,9 @@
 - Rozmowa i dokumentacja po polsku; kod, komentarze i nazwy w kodzie po angielsku.
 - Tylko Linux (Ubuntu), audio i MIDI przez API JACK (w praktyce PipeWire).
 - kcompanion to węzeł recordera (repozytorium `sybir6502/recorder`): klocki DSP
-  (`dsp::synth`, efekty, korektor) i później protokół sieciowy (`netaudio`) bierzemy
-  stamtąd jako zależności z gita. Nowe ogólne klocki DSP dopisujemy w `dsp`, nie tutaj.
+  (`dsp::synth`, efekty, korektor) i protokół sieciowy (`netaudio`) bierzemy stamtąd
+  jako zależności ze ścieżki `../recorder/crates/...` - oba repozytoria leżą obok siebie
+  w jednym katalogu. Nowe ogólne klocki DSP dopisujemy w `dsp`, nie tutaj.
 - Plan etapów: `docs/ARCHITECTURE.md` w recorderze (etap 10); aktualizuj go razem z tym
   repozytorium.
 - Biblioteka (`src/lib.rs`: MIDI, patch, głos, syntezator, silnik z kolejkami, presety)
