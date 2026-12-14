@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use netaudio::{
     Control, Hello, MAX_TRACKS, Name, PlayoutHistory, Receiver, ReceiverConfig, SampleFormat,
-    SenderConfig, Stats, Tracks, Transport,
+    SenderConfig, Stats, Tempo, Tracks, Transport,
 };
 
 use crate::audio::{Audio, Net};
@@ -37,9 +37,10 @@ pub struct Link {
     messages: rtrb::Consumer<Control>,
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
-    /// The recorder's latest track list and transport state, and when they came.
+    /// The recorder's latest track list, transport state and tempo, and when they came.
     pub tracks: Option<(Tracks, Instant)>,
     pub transport: Option<(Transport, Instant)>,
+    pub tempo: Option<(Tempo, Instant)>,
 }
 
 impl Link {
@@ -110,6 +111,7 @@ impl Link {
             threads,
             tracks: None,
             transport: None,
+            tempo: None,
         };
         link.introduce();
         Ok(link)
@@ -130,6 +132,7 @@ impl Link {
             match m {
                 Control::Tracks(t) => self.tracks = Some((t, Instant::now())),
                 Control::Transport(t) => self.transport = Some((t, Instant::now())),
+                Control::Tempo(t) => self.tempo = Some((t, Instant::now())),
                 _ => {}
             }
         }

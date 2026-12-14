@@ -8,6 +8,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use kcompanion::engine::{Command, TempoSource};
+use kcompanion::patch::TEMPO_RANGE;
 use kcompanion::presets::MAX_BUFFER;
 
 use super::App;
@@ -23,6 +25,8 @@ const XRUN_WINDOW: Duration = Duration::from_secs(10);
 const XRUNS_TOO_MANY: u64 = 3;
 /// The transport state counts as unknown when no message came for this long.
 const TRANSPORT_TIMEOUT: Duration = Duration::from_secs(3);
+/// The session's tempo counts while it came within this time (it comes every 0.5 s).
+const TEMPO_FRESH: Duration = Duration::from_secs(3);
 
 const FADER_MIN_DB: f32 = -60.0;
 const FADER_MAX_DB: f32 = 10.0;
@@ -140,6 +144,18 @@ impl App {
         }
         let found = self.found();
         self.rejoin(&found);
+        // The session's tempo while it keeps coming (a recorder too old to send it, or
+        // gone quiet, leaves the tempo to the clock or the window).
+        let session_tempo = self
+            .link
+            .as_ref()
+            .and_then(|l| l.tempo)
+            .and_then(|(t, at)| (at.elapsed() < TEMPO_FRESH).then_some(t.bpm() as f32));
+        if session_tempo != self.sent_session_tempo
+            && self.remote.send(Command::SessionTempo(session_tempo))
+        {
+            self.sent_session_tempo = session_tempo;
+        }
         let m = &self.audio.monitor;
         Monitor::set(&m.mix_gain, fader_gain(self.settings.mix_db));
         Monitor::set(&m.self_gain, fader_gain(self.settings.self_db));
@@ -215,7 +231,46 @@ impl App {
                     self.meters[1],
                 );
             });
+            ui.separator();
+            ui.vertical(|ui| self.tempo_box(ui));
         });
+    }
+
+    /// The tempo in use and where it comes from; set here while nothing else gives it.
+    fn tempo_box(&mut self, ui: &mut egui::Ui) {
+        let (title, hover) = match self.status.source {
+            TempoSource::Session => (
+                "Tempo sesji",
+                "Tempo ustawione w recorderze; zmienia je realizator.",
+            ),
+            TempoSource::Clock => (
+                "Zegar MIDI",
+                "Tempo z zegara MIDI (klawiatura albo inny program).",
+            ),
+            TempoSource::Window => (
+                "Tempo",
+                "Tempo dla LFO zsynchronizowanego z nutami. Po dołączeniu do recordera \
+                 obowiązuje tempo sesji, a gdy klawiatura wysyła zegar MIDI - tempo zegara.",
+            ),
+        };
+        ui.label(title).on_hover_text(hover);
+        if self.status.source == TempoSource::Window {
+            ui.add(
+                egui::DragValue::new(&mut self.settings.tempo_bpm)
+                    .range(TEMPO_RANGE.0..=TEMPO_RANGE.1)
+                    .speed(0.2)
+                    .max_decimals(1)
+                    .suffix(" BPM"),
+            )
+            .on_hover_text(hover);
+        } else {
+            ui.label(
+                RichText::new(format!("{:.1} BPM", self.status.tempo))
+                    .size(18.0)
+                    .strong(),
+            )
+            .on_hover_text(hover);
+        }
     }
 
     fn name_row(&mut self, ui: &mut egui::Ui) {

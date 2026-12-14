@@ -46,9 +46,10 @@ przerywa uczenie, „Zapomnij CC…” w tym samym menu usuwa przypisanie. Przyp
 należą do klawiatury, nie do presetu: są w `config.json`.
 
 LFO może iść w tempie: pole „Synchro” (od 4 taktów do 1/32, z triolami i 1/8 z kropką)
-zamiast tempa w Hz. Tempo ustawia się w pasku u góry (BPM). Gdy klawiatura albo inny
-program wysyła zegar MIDI, tempo idzie za nim (pasek pokazuje „Zegar MIDI”), a po
-pół sekundzie ciszy wraca do ustawionego. LFO każdego głosu startuje od nowa z każdą
+zamiast tempa w Hz. Tempo jest w pasku sieci, obok lampki transportu. Po dołączeniu do
+recordera obowiązuje tempo sesji ustawione przez realizatora („Tempo sesji”). Bez
+recordera: gdy klawiatura albo inny program wysyła zegar MIDI, tempo idzie za nim
+(„Zegar MIDI”), a po pół sekundzie ciszy wraca do ustawionego w oknie. LFO każdego głosu startuje od nowa z każdą
 nutą, więc tempo wyznacza jego szybkość, nie położenie w takcie.
 
 ## Węzeł sieciowy
@@ -61,8 +62,7 @@ NAGRYWANIE) z zegarem. Nazwa węzła (domyślnie nazwa komputera), ostatnia sesj
 i głośności zapisują się w `config.json`; po ponownym uruchomieniu kcompanion sam
 dołącza do tej samej sesji.
 
-Stan: etap 10g - MIDI learn i LFO w tempie. Dalej: próby na prawdziwym sprzęcie; tempo z recordera,
-gdy protokół je przeniesie.
+Stan: etap 10h - tempo sesji z recordera. Dalej: próby na prawdziwym sprzęcie.
 
 ## Uruchomienie
 

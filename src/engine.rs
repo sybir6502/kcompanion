@@ -41,6 +41,21 @@ pub enum Command {
     Midi(MidiMessage),
     /// The tempo set in the window, BPM (used while no MIDI clock comes in).
     Tempo(f32),
+    /// The tempo of the recorder's session, BPM, while joined (`None`: not joined). It
+    /// wins over MIDI clock: the recorder is the band's clock.
+    SessionTempo(Option<f32>),
+}
+
+/// Where the tempo in use comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TempoSource {
+    /// Set in the window.
+    #[default]
+    Window,
+    /// MIDI clock from the keyboard or another program.
+    Clock,
+    /// The recorder's session.
+    Session,
 }
 
 /// From the audio thread to the window, once per processed block.
@@ -56,8 +71,8 @@ pub struct Status {
     pub midi: u32,
     /// Tempo in use, BPM.
     pub tempo: f32,
-    /// The tempo comes from MIDI clock.
-    pub clock: bool,
+    /// Where the tempo comes from.
+    pub source: TempoSource,
 }
 
 impl Default for Status {
@@ -68,7 +83,7 @@ impl Default for Status {
             limiter: 1.0,
             midi: 0,
             tempo: crate::patch::DEFAULT_TEMPO,
-            clock: false,
+            source: TempoSource::Window,
         }
     }
 }
@@ -89,6 +104,8 @@ pub struct Engine {
     /// Tempo set in the window.
     tempo: f32,
     clock: Clock,
+    /// The recorder's tempo, while joined.
+    session_tempo: Option<f32>,
 }
 
 /// Tempo measured from MIDI clock ticks (24 per beat): the mean tick interval over the
@@ -180,6 +197,7 @@ pub fn engine(sample_rate: u32, patch: &Patch) -> (Engine, Remote) {
             now: 0,
             tempo: crate::patch::DEFAULT_TEMPO,
             clock: Clock::default(),
+            session_tempo: None,
         },
         Remote {
             sample_rate,
@@ -223,6 +241,7 @@ impl Engine {
                 }
                 Command::Midi(m) => self.synth.handle(m),
                 Command::Tempo(bpm) => self.tempo = bpm,
+                Command::SessionTempo(bpm) => self.session_tempo = bpm,
             }
         }
         // A unit is taken only when there is room to send back the one it replaces
@@ -274,13 +293,24 @@ impl Engine {
             limiter: self.fx.take_reduction(),
             midi: self.midi,
             tempo: self.synth.tempo(),
-            clock: self.clock.bpm(self.now, sr).is_some(),
+            source: self.tempo_source(sr).1,
         });
     }
 
-    /// The clock's tempo while it ticks, else the window's.
+    /// The tempo to use and where it comes from: the session's while joined, else the
+    /// clock's while it ticks, else the window's.
+    fn tempo_source(&self, sample_rate: f32) -> (f32, TempoSource) {
+        if let Some(bpm) = self.session_tempo {
+            (bpm, TempoSource::Session)
+        } else if let Some(bpm) = self.clock.bpm(self.now, sample_rate) {
+            (bpm, TempoSource::Clock)
+        } else {
+            (self.tempo, TempoSource::Window)
+        }
+    }
+
     fn follow_tempo(&mut self, sample_rate: f32) {
-        let bpm = self.clock.bpm(self.now, sample_rate).unwrap_or(self.tempo);
+        let (bpm, _) = self.tempo_source(sample_rate);
         self.synth.set_tempo(bpm);
     }
 

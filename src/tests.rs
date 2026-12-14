@@ -695,13 +695,13 @@ fn locked_lfo_follows_the_tempo() {
 
 #[test]
 fn engine_follows_midi_clock_and_falls_back_to_the_set_tempo() {
-    use crate::engine::{Command, engine};
+    use crate::engine::{Command, TempoSource, engine};
     let (mut e, mut remote) = engine(FS, &sine_patch());
     remote.send(Command::Tempo(100.0));
     let (mut l, mut r) = (vec![0.0; 128], vec![0.0; 128]);
     e.process([], &mut l, &mut r);
     let s = remote.poll().unwrap();
-    assert_eq!((s.tempo, s.clock), (100.0, false));
+    assert_eq!((s.tempo, s.source), (100.0, TempoSource::Window));
     // Clock at 140 BPM (with a jittery tick every now and then) for 2 s.
     let period = FS as f64 * 60.0 / (140.0 * 24.0);
     let mut next = 0.0f64;
@@ -725,14 +725,24 @@ fn engine_follows_midi_clock_and_falls_back_to_the_set_tempo() {
         last = remote.poll().unwrap_or(last);
     }
     let s = last;
-    assert!(s.clock && (s.tempo - 140.0).abs() < 1.0, "{}", s.tempo);
+    assert!(
+        s.source == TempoSource::Clock && (s.tempo - 140.0).abs() < 1.0,
+        "{}",
+        s.tempo
+    );
     assert_eq!(remote.next_control(), Some((74, 10)));
     assert_eq!(remote.next_control(), None);
+    // A joined session wins over the clock, and lets go when left.
+    remote.send(Command::SessionTempo(Some(96.0)));
+    e.process([(0, &tick[..])], &mut l, &mut r);
+    let s = remote.poll().unwrap();
+    assert_eq!((s.tempo, s.source), (96.0, TempoSource::Session));
+    remote.send(Command::SessionTempo(None));
     // The clock stops: back to the window's tempo.
     for _ in 0..(FS / 128) {
         e.process([], &mut l, &mut r);
         last = remote.poll().unwrap_or(last);
     }
     let s = last;
-    assert_eq!((s.tempo, s.clock), (100.0, false));
+    assert_eq!((s.tempo, s.source), (100.0, TempoSource::Window));
 }

@@ -16,9 +16,7 @@ use kcompanion::engine::{Command, Remote, Status};
 use kcompanion::fx::EqPatch;
 use kcompanion::learn::{MidiMap, Param};
 use kcompanion::midi::{MidiMessage, cc};
-use kcompanion::patch::{
-    FilterKind, LfoSync, MAX_UNISON, MAX_VOICES, OscPatch, Patch, PlayMode, TEMPO_RANGE,
-};
+use kcompanion::patch::{FilterKind, LfoSync, MAX_UNISON, MAX_VOICES, OscPatch, Patch, PlayMode};
 use kcompanion::presets::{Config, Preset, Store, factory, valid_name};
 
 use crate::audio::Audio;
@@ -90,6 +88,8 @@ struct App {
     learning: Option<Param>,
     /// Tempo last sent to the audio thread.
     sent_tempo: f32,
+    /// The recorder's tempo last sent to the audio thread.
+    sent_session_tempo: Option<f32>,
     midi_seen: (u32, Instant),
     /// Lowest note of the on-screen keyboard.
     base: u8,
@@ -180,6 +180,7 @@ pub fn run(
                 limit_hold: (1.0, Instant::now()),
                 learning: None,
                 sent_tempo: f32::NAN,
+                sent_session_tempo: None,
                 midi_seen: (0, Instant::now() - MIDI_LIGHT),
                 base: 48,
                 mouse_note: None,
@@ -506,7 +507,7 @@ impl App {
         let fill = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
         let bar =
             egui::ProgressBar::new(fill)
-                .desired_width(120.0)
+                .desired_width(90.0)
                 .fill(if self.peak_hold.0 >= 1.0 {
                     Color32::from_rgb(230, 70, 60)
                 } else {
@@ -533,25 +534,6 @@ impl App {
         );
         ui.separator();
         ui.label(format!("Głosy: {}", self.status.voices));
-        ui.separator();
-        if self.status.clock {
-            ui.label(RichText::new(format!("{:.1} BPM", self.status.tempo)).strong())
-                .on_hover_text("Tempo z zegara MIDI (klawiatura albo inny program).");
-            ui.label("Zegar MIDI:");
-        } else {
-            ui.add(
-                egui::DragValue::new(&mut self.settings.tempo_bpm)
-                    .range(TEMPO_RANGE.0..=TEMPO_RANGE.1)
-                    .speed(0.2)
-                    .max_decimals(1)
-                    .suffix(" BPM"),
-            )
-            .on_hover_text(
-                "Tempo dla LFO zsynchronizowanego z nutami. Gdy klawiatura wysyła zegar \
-                 MIDI, tempo idzie za nim.",
-            );
-            ui.label("Tempo");
-        }
     }
 
     // ---- knobs ----
