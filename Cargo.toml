@@ -8,12 +8,14 @@ description = "Polyphonic analog-style synthesizer played from a MIDI keyboard, 
 [dependencies]
 anyhow = "1.0"
 dsp = { git = "https://github.com/sybir6502/recorder", features = ["serde"] }
+eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 jack = "0.14.0"
+rtrb = "0.4.1"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
 assert_no_alloc = "1.1.2"
-serde_json = "1"
 
 [profile.dev]
 opt-level = 1

@@ -7,8 +7,9 @@
   stamtąd jako zależności z gita. Nowe ogólne klocki DSP dopisujemy w `dsp`, nie tutaj.
 - Plan etapów: `docs/ARCHITECTURE.md` w recorderze (etap 10); aktualizuj go razem z tym
   repozytorium.
-- Biblioteka (`src/lib.rs`: MIDI, patch, głos, syntezator) nie zależy od JACK ani UI
-  i jest testowana offline; `src/main.rs` tylko łączy ją z JACK.
+- Biblioteka (`src/lib.rs`: MIDI, patch, głos, syntezator, silnik z kolejkami, presety)
+  nie zależy od JACK ani UI i jest testowana offline; `src/main.rs` łączy ją z JACK,
+  a `src/gui.rs` (egui, jak w recorderze) to okno. Teksty w oknie po polsku.
 
 ## Wątek audio (callback JACK i wszystko, co wywołuje)
 

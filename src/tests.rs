@@ -399,3 +399,50 @@ fn all_voices_at_once_stay_bounded() {
     let y = render(&mut s, 0.5);
     assert!(y.iter().all(|v| v.is_finite() && v.abs() < 20.0));
 }
+
+#[test]
+fn engine_applies_commands_and_events_on_their_sample() {
+    use crate::engine::{Command, engine};
+    let (mut e, mut remote) = engine(FS, &sine_patch());
+    let mut out = vec![1.0; 256];
+    // A note from the window, then one from the hardware at sample 100.
+    assert!(remote.send(Command::Midi(on(45))));
+    let note_on = [0x90u8, 69, 127];
+    assert_no_alloc(|| e.process([(100, &note_on[..])], &mut out));
+    assert_eq!(e.synth().active_voices(), 2);
+    let status = remote.poll().unwrap();
+    assert_eq!((status.voices, status.midi), (2, 1));
+    assert!(status.peak > 0.0);
+    // Junk and out-of-order times are tolerated.
+    let junk = [0xF8u8];
+    assert_no_alloc(|| e.process([(9999, &junk[..]), (3, &note_on[..])], &mut out));
+    assert!(out.iter().all(|v| v.is_finite()));
+    // A new patch arrives at the next block.
+    let quiet = Patch {
+        volume: 0.0,
+        ..sine_patch()
+    };
+    assert!(remote.send(Command::Patch(quiet)));
+    assert_no_alloc(|| e.process([], &mut out));
+    assert_eq!(e.synth().patch().volume, 0.0);
+    assert!(out.iter().all(|&v| v == 0.0));
+    assert!(remote.poll().is_some() && remote.poll().is_none());
+}
+
+#[test]
+fn factory_presets_sound() {
+    for preset in crate::presets::factory() {
+        let mut s = Synth::new(FS);
+        s.set_patch(&preset.patch);
+        s.handle(on(60));
+        s.handle(on(64));
+        let y = render(&mut s, 1.5);
+        let level = rms(&y);
+        let top = y.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        assert!(
+            level > 0.02 && top < 2.0,
+            "{}: rms {level}, peak {top}",
+            preset.name
+        );
+    }
+}

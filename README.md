@@ -18,7 +18,18 @@ Linux, JACK (PipeWire).
 Tryby gry: poly (do 16 głosów, liczba ustawiana), mono (ostatnio wciśnięty klawisz,
 legato) i unison (do 8 rozstrojonych głosów na jednym klawiszu).
 
-Stan: etap 10c - polifonia. Dalej: okno i presety, węzeł sieciowy, efekty.
+## Okno i presety
+
+Wszystkie gałki patcha, stan (liczba głosów, szczyt poziomu, lampka MIDI), przycisk
+„Cisza” i klawiatura ekranowa: myszą (niżej na klawiszu = głośniej) albo klawiszami
+komputera A W S E D F T G Y H U J K, oktawa: Z / X.
+
+Presety fabryczne: Init, Brass, Strings, Bass, Sync lead, Pluck, PWM pad, Unison lead,
+Wind. Własne zapisują się jako JSON w `~/.config/kcompanion/presets/`. Ostatni stan
+(patch i nazwa presetu) jest w `~/.config/kcompanion/config.json`; zapisuje się 2 s po
+zmianie i przy zamknięciu okna.
+
+Stan: etap 10d - okno i presety. Dalej: węzeł sieciowy, efekty.
 
 ## Uruchomienie
 
@@ -31,4 +42,4 @@ cargo run --release
 ```
 
 Program łączy się sam ze wszystkimi sprzętowymi wejściami MIDI i z pierwszymi dwoma
-wyjściami audio. Enter kończy.
+wyjściami audio. `cargo run --release -- --headless` gra bez okna (Enter kończy).
