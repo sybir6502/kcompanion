@@ -15,8 +15,10 @@ Linux, JACK (PipeWire).
 - LFO (7 kształtów, opóźnione wejście): vibrato, PWM, filtr; vibrato także z kółka
   modulacji. Pitch bend, portamento, sustain, analogowy dryf stroju.
 
-Stan: etap 10b - głos monofoniczny (ostatnio wciśnięty klawisz, legato). Dalej:
-polifonia, okno i presety, węzeł sieciowy, efekty.
+Tryby gry: poly (do 16 głosów, liczba ustawiana), mono (ostatnio wciśnięty klawisz,
+legato) i unison (do 8 rozstrojonych głosów na jednym klawiszu).
+
+Stan: etap 10c - polifonia. Dalej: okno i presety, węzeł sieciowy, efekty.
 
 ## Uruchomienie
 

@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 
 /// Number of oscillators per voice.
 pub const OSCILLATORS: usize = 3;
+/// Most voices sounding at once.
+pub const MAX_VOICES: usize = 16;
+/// Most voices stacked on one key in unison.
+pub const MAX_UNISON: usize = 8;
 
 /// `v` within `lo..=hi`, or `def` if it is not a number.
 pub(crate) fn fix(v: f32, def: f32, lo: f32, hi: f32) -> f32 {
@@ -60,6 +64,19 @@ impl OscPatch {
     pub fn offset(&self) -> f32 {
         12.0 * self.octave as f32 + self.semitones as f32 + self.cents / 100.0
     }
+}
+
+/// How keys are given voices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlayMode {
+    /// A voice per key, up to [`Patch::polyphony`]; the oldest is taken when all play.
+    #[default]
+    Poly,
+    /// One voice; the last key pressed wins, releasing it returns to a key still held
+    /// without a new attack (legato).
+    Mono,
+    /// Like mono, with [`Patch::unison_voices`] detuned voices on the one key.
+    Unison,
 }
 
 /// Filter type.
@@ -137,6 +154,14 @@ impl FilterPatch {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Patch {
+    /// How keys are given voices.
+    pub mode: PlayMode,
+    /// Most voices at once in poly mode, 1..=[`MAX_VOICES`].
+    pub polyphony: u8,
+    /// Voices on the key in unison mode, 2..=[`MAX_UNISON`].
+    pub unison_voices: u8,
+    /// Spread of the unison voices, cents between the lowest and the highest, 0..=100.
+    pub unison_detune_cents: f32,
     /// The oscillators.
     pub osc: [OscPatch; OSCILLATORS],
     /// Hard sync of oscillator 2 to oscillator 1.
@@ -184,6 +209,10 @@ impl Default for Patch {
             ..OscPatch::default()
         };
         Patch {
+            mode: PlayMode::Poly,
+            polyphony: 8,
+            unison_voices: 4,
+            unison_detune_cents: 20.0,
             osc: [saw, OscPatch { cents: 7.0, ..saw }, OscPatch::default()],
             sync: false,
             fm: 0.0,
@@ -225,6 +254,10 @@ impl Patch {
     pub fn clamped(&self) -> Patch {
         let d = Patch::default();
         Patch {
+            mode: self.mode,
+            polyphony: self.polyphony.clamp(1, MAX_VOICES as u8),
+            unison_voices: self.unison_voices.clamp(2, MAX_UNISON as u8),
+            unison_detune_cents: fix(self.unison_detune_cents, d.unison_detune_cents, 0.0, 100.0),
             osc: self.osc.map(|o| o.clamped()),
             sync: self.sync,
             fm: fix(self.fm, d.fm, 0.0, 1.0),

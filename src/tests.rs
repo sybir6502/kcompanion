@@ -4,7 +4,7 @@ use assert_no_alloc::assert_no_alloc;
 use dsp::synth::Wave;
 
 use crate::midi::{MidiMessage, cc};
-use crate::patch::{FilterKind, OscPatch, Patch};
+use crate::patch::{FilterKind, MAX_VOICES, OscPatch, Patch, PlayMode};
 use crate::synth::{NoteStack, Synth};
 
 #[global_allocator]
@@ -70,6 +70,17 @@ fn rms(x: &[f32]) -> f32 {
     (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
 }
 
+/// Amplitude of the `freq` component (correlation over whole seconds).
+fn amplitude(x: &[f32], freq: f32) -> f32 {
+    let (mut s, mut c) = (0.0f64, 0.0f64);
+    for (i, &v) in x.iter().enumerate() {
+        let ph = std::f64::consts::TAU * freq as f64 * i as f64 / FS as f64;
+        s += v as f64 * ph.sin();
+        c += v as f64 * ph.cos();
+    }
+    (2.0 * (s * s + c * c).sqrt() / x.len() as f64) as f32
+}
+
 fn near(a: f32, b: f32, tol: f32) -> bool {
     (a - b).abs() <= tol
 }
@@ -108,7 +119,10 @@ fn oscillator_tuning_and_bend() {
 #[test]
 fn mono_legato_returns_to_the_held_key() {
     let mut s = Synth::new(FS);
-    s.set_patch(&sine_patch());
+    s.set_patch(&Patch {
+        mode: PlayMode::Mono,
+        ..sine_patch()
+    });
     s.handle(on(57));
     render(&mut s, 0.5);
     s.handle(on(69));
@@ -198,9 +212,13 @@ fn the_default_patch_sounds_and_stays_in_range() {
         for note in [0, 36, 60, 96, 127] {
             s.handle(on(note));
             let y = render(&mut s, 0.2);
+            // Five sources at full level through a Q = 20 band peak, with release tails
+            // of earlier notes: loud (the output limiter comes with the effects), but
+            // never beyond the linear bound or broken.
+            let top = y.iter().fold(0.0f32, |a, v| a.max(v.abs()));
             assert!(
-                y.iter().all(|v| v.is_finite() && v.abs() < 20.0),
-                "{kind:?} {note}"
+                y.iter().all(|v| v.is_finite()) && top < 200.0,
+                "{kind:?} {note}: {top}"
             );
             s.handle(off(note));
         }
@@ -252,4 +270,132 @@ fn note_stack_keeps_order_and_bounds() {
     }
     assert_eq!(n.top(), Some(39));
     assert!(!n.remove(64), "the oldest are forgotten");
+}
+
+/// Notes with whole-hertz pitches, so a second of output measures them exactly:
+/// 69 = 440 Hz, 81 = 880 Hz, 57 = 220 Hz, 45 = 110 Hz.
+const A: [u8; 4] = [45, 57, 69, 81];
+
+fn hz(note: u8) -> f32 {
+    440.0 * 2f32.powf((note as f32 - 69.0) / 12.0)
+}
+
+/// Which of the notes in [`A`] sound in a second of output.
+fn sounding(s: &mut Synth) -> Vec<u8> {
+    let y = render(s, 1.0);
+    A.into_iter()
+        .filter(|&n| amplitude(&y, hz(n)) > 0.3)
+        .collect()
+}
+
+#[test]
+fn poly_plays_chords() {
+    let mut s = Synth::new(FS);
+    s.set_patch(&sine_patch());
+    for n in [45, 69, 81] {
+        s.handle(on(n));
+    }
+    assert_eq!(s.active_voices(), 3);
+    assert_eq!(sounding(&mut s), [45, 69, 81]);
+    // The same key again reuses its voice.
+    s.handle(on(69));
+    assert_eq!(s.active_voices(), 3);
+    s.handle(off(69));
+    render(&mut s, 1.0);
+    assert_eq!(s.active_voices(), 2);
+    assert_eq!(sounding(&mut s), [45, 81]);
+}
+
+#[test]
+fn poly_steals_released_voices_first_then_the_oldest() {
+    let mut s = Synth::new(FS);
+    let mut p = sine_patch();
+    p.polyphony = 2;
+    p.amp_env.release_s = 5.0;
+    s.set_patch(&p);
+    s.handle(on(45));
+    s.handle(on(57));
+    render(&mut s, 0.1);
+    // 45 is released (still sounding), 57 held: 69 takes 45's voice.
+    s.handle(off(45));
+    render(&mut s, 0.1);
+    s.handle(on(69));
+    assert_eq!(s.active_voices(), 2);
+    assert_eq!(sounding(&mut s), [57, 69]);
+    // Both held: the oldest key (57) gives way.
+    s.handle(on(81));
+    assert_eq!(sounding(&mut s), [69, 81]);
+    // Fewer voices allowed: the extra one fades out.
+    s.set_patch(&Patch { polyphony: 1, ..p });
+    render(&mut s, 0.1);
+    assert_eq!(s.active_voices(), 1);
+}
+
+#[test]
+fn poly_sustain_holds_released_keys_only() {
+    let mut s = Synth::new(FS);
+    s.set_patch(&sine_patch());
+    s.handle(on(45));
+    s.handle(cc(cc::SUSTAIN, 127));
+    s.handle(on(69));
+    s.handle(off(45));
+    s.handle(off(69));
+    assert_eq!(sounding(&mut s), [45, 69]);
+    s.handle(on(81));
+    s.handle(cc(cc::SUSTAIN, 0));
+    render(&mut s, 1.0);
+    // The pedal released 45 and 69; 81 is still held by its key.
+    assert_eq!(sounding(&mut s), [81]);
+    s.handle(cc(cc::ALL_NOTES_OFF, 0));
+    render(&mut s, 1.0);
+    assert!(!s.is_active());
+}
+
+#[test]
+fn unison_stacks_detuned_voices_on_one_key() {
+    let mut s = Synth::new(FS);
+    let p = Patch {
+        mode: PlayMode::Unison,
+        unison_voices: 4,
+        unison_detune_cents: 20.0,
+        ..sine_patch()
+    };
+    s.set_patch(&p);
+    s.handle(on(69));
+    assert_eq!(s.active_voices(), 4);
+    let y = render(&mut s, 2.0);
+    // Detuned copies beat: the level swings, unlike a single voice.
+    let blocks: Vec<f32> = y[FS as usize / 2..].chunks(480).map(rms).collect();
+    let (lo, hi) = blocks
+        .iter()
+        .fold((f32::MAX, 0.0f32), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    assert!(hi > 2.0 * lo, "{lo} {hi}");
+    assert!(near(pitch(&y[4800..]), 440.0, 3.0));
+    // Legato like mono, then silence.
+    s.handle(on(81));
+    assert_eq!(s.active_voices(), 4);
+    s.handle(off(81));
+    s.handle(off(69));
+    render(&mut s, 1.0);
+    assert!(!s.is_active());
+    // Changing the mode silences everything.
+    s.handle(on(69));
+    s.set_patch(&sine_patch());
+    render(&mut s, 0.05);
+    assert!(!s.is_active());
+}
+
+#[test]
+fn all_voices_at_once_stay_bounded() {
+    let mut s = Synth::new(FS);
+    s.set_patch(&Patch {
+        polyphony: MAX_VOICES as u8,
+        ..Patch::default()
+    });
+    for n in 40..40 + MAX_VOICES as u8 + 4 {
+        s.handle(on(n));
+    }
+    assert_eq!(s.active_voices(), MAX_VOICES);
+    let y = render(&mut s, 0.5);
+    assert!(y.iter().all(|v| v.is_finite() && v.abs() < 20.0));
 }

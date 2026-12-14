@@ -46,12 +46,21 @@ pub struct Voice {
     velocity: f32,
     /// Oscillator 3's last output, for FM of oscillator 1.
     fm_source: f32,
+    /// Starting phases of the oscillators: free-running analog oscillators are never in
+    /// step, and voices started together (unison) must not be either.
+    phases: [f32; OSCILLATORS],
+    /// Pitch offset of this voice in a unison stack, semitones.
+    detune: f32,
+    /// Level of this voice in a unison stack.
+    gain: f32,
 }
 
 impl Voice {
-    /// A silent voice; `seed` makes its noise, drift and random LFO its own.
+    /// A silent voice; `seed` (the voice's number) makes its noise, drift, random LFO and
+    /// starting phases its own.
     pub fn new(sample_rate: u32, seed: u32) -> Voice {
         let sr = sample_rate.max(1) as f32;
+        let index = (seed % 1024) as f32;
         let seed = seed.wrapping_mul(0x9E37_79B9).wrapping_add(1);
         let mut v = Voice {
             sample_rate: sr,
@@ -71,6 +80,10 @@ impl Voice {
             glide: 1.0,
             velocity: 1.0,
             fm_source: 0.0,
+            // Golden-ratio steps spread any number of voices evenly over the cycle.
+            phases: std::array::from_fn(|i| (index * 0.618_034 + i as f32 * 0.381_966).fract()),
+            detune: 0.0,
+            gain: 1.0,
         };
         v.set_patch(&Patch::default());
         v
@@ -118,8 +131,9 @@ impl Voice {
             // A fresh voice: no glide from a forgotten note, oscillators in a known
             // phase relation (the drift spreads them later), filter from rest.
             self.pitch = note as f32;
-            for o in &mut self.osc {
+            for (o, &phase) in self.osc.iter_mut().zip(&self.phases) {
                 o.reset();
+                o.set_phase(phase);
             }
             self.sub.reset();
             self.ladder.reset();
@@ -130,6 +144,17 @@ impl Voice {
         self.lfo.retrigger();
         self.filter_env.gate_on();
         self.amp_env.gate_on();
+    }
+
+    /// Pitch offset (semitones) and level of the voice within a unison stack; 0 and 1
+    /// when it plays alone.
+    pub fn set_unison(&mut self, detune: f32, gain: f32) {
+        self.detune = if detune.is_finite() { detune } else { 0.0 };
+        self.gain = if gain.is_finite() {
+            gain.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
     }
 
     /// Releases the key.
@@ -178,14 +203,14 @@ impl Voice {
         let vibrato = (p.lfo_pitch_cents + ctl.wheel * p.wheel_pitch_cents) / 100.0;
         let bend = ctl.bend * p.bend_semitones;
         let soft = 1.0 - self.velocity;
-        let gain = p.volume * (1.0 - p.velocity * soft);
+        let gain = self.gain * p.volume * (1.0 - p.velocity * soft);
         let base_octaves =
             f.key_track * (self.note as f32 - KEY_TRACK_PIVOT) / 12.0 - f.velocity_octaves * soft;
         let ladder = matches!(f.kind, FilterKind::Ladder24 | FilterKind::Ladder12);
         for o in out.iter_mut() {
             self.pitch += (self.note as f32 - self.pitch) * self.glide;
             let lfo = self.lfo.tick();
-            let note = self.pitch + bend + lfo * vibrato;
+            let note = self.pitch + self.detune + bend + lfo * vibrato;
             let mut dt = [0.0; OSCILLATORS];
             for (i, dt) in dt.iter_mut().enumerate() {
                 let drift = self.drift[i].tick() * p.drift_cents / 100.0;
