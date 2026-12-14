@@ -132,7 +132,8 @@ pub fn run(
             .with_title("kcompanion")
             .with_app_id("kcompanion")
             .with_inner_size([1120.0, 880.0])
-            .with_min_inner_size([800.0, 600.0]),
+            .with_min_inner_size([800.0, 600.0])
+            .with_icon(icon()),
         ..Default::default()
     };
     let start = config;
@@ -205,13 +206,20 @@ pub fn run(
     )
 }
 
+/// The window icon (X11; on Wayland the desktop takes it from `kcompanion.desktop`).
+fn icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/kcompanion-256.png"))
+        .unwrap_or_default()
+}
+
 /// The error alone in a window, when the program cannot start (e.g. no sound server).
 pub fn error_window(text: String) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("kcompanion")
             .with_app_id("kcompanion")
-            .with_inner_size([520.0, 200.0]),
+            .with_inner_size([520.0, 200.0])
+            .with_icon(icon()),
         ..Default::default()
     };
     eframe::run_ui_native("kcompanion", options, move |ui, _| {

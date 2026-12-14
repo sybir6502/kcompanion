@@ -78,6 +78,12 @@ git clone https://github.com/sybir6502/recorder ../recorder
 ```
 
 ```bash
+./install.sh
+```
+
+Skrypt buduje program i dodaje go do menu programów (z ikoną). Bez instalacji:
+
+```bash
 cargo run --release
 ```
 

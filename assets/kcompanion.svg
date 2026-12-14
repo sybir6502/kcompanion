@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a4152"/>
+      <stop offset="1" stop-color="#1b1f29"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#262b37"/>
+      <stop offset="1" stop-color="#14171e"/>
+    </linearGradient>
+    <linearGradient id="white" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c9ced8"/>
+      <stop offset="0.12" stop-color="#f4f6fa"/>
+      <stop offset="0.9" stop-color="#dde1e8"/>
+      <stop offset="1" stop-color="#9097a5"/>
+    </linearGradient>
+    <linearGradient id="black" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2f3a"/>
+      <stop offset="0.85" stop-color="#0b0d12"/>
+      <stop offset="1" stop-color="#3a4152"/>
+    </linearGradient>
+    <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#000" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2fd1c4"/>
+      <stop offset="1" stop-color="#5ab4ff"/>
+    </linearGradient>
+    <radialGradient id="cap" cx="0.4" cy="0.35" r="0.75">
+      <stop offset="0" stop-color="#f4f6fa"/>
+      <stop offset="0.5" stop-color="#b9bfcb"/>
+      <stop offset="1" stop-color="#6b7281"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0.55" stop-color="#2fd1c4" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#2fd1c4" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="blur" x="-20%" y="-50%" width="140%" height="200%">
+      <feGaussianBlur stdDeviation="3"/>
+    </filter>
+    <clipPath id="keys">
+      <rect x="34" y="112" width="188" height="110" rx="18"/>
+    </clipPath>
+  </defs>
+
+  <!-- console body -->
+  <rect x="12" y="12" width="232" height="232" rx="48" fill="url(#body)"/>
+  <rect x="12.5" y="12.5" width="231" height="231" rx="47.5" fill="none" stroke="#5a6378" stroke-opacity="0.6"/>
+
+  <!-- keyboard -->
+  <g clip-path="url(#keys)">
+    <rect x="34" y="112" width="188" height="110" fill="#07080b"/>
+    <g fill="url(#white)" stroke="#07080b" stroke-width="2">
+      <rect x="34"  y="112" width="23.5" height="112" rx="3"/>
+      <rect x="57.5" y="112" width="23.5" height="112" rx="3"/>
+      <rect x="81"  y="112" width="23.5" height="112" rx="3"/>
+      <rect x="104.5" y="112" width="23.5" height="112" rx="3"/>
+      <rect x="128" y="112" width="23.5" height="112" rx="3"/>
+      <rect x="151.5" y="112" width="23.5" height="112" rx="3"/>
+      <rect x="175" y="112" width="23.5" height="112" rx="3"/>
+      <rect x="198.5" y="112" width="23.5" height="112" rx="3"/>
+    </g>
+    <!-- a pressed key, lit -->
+    <rect x="105.5" y="112" width="21.5" height="110" rx="3" fill="#2fd1c4" opacity="0.28"/>
+    <g fill="url(#black)" stroke="#07080b" stroke-width="1.5">
+      <rect x="49"  y="110" width="15" height="62" rx="3"/>
+      <rect x="74"  y="110" width="15" height="62" rx="3"/>
+      <rect x="120" y="110" width="15" height="62" rx="3"/>
+      <rect x="144" y="110" width="15" height="62" rx="3"/>
+      <rect x="168" y="110" width="15" height="62" rx="3"/>
+      <rect x="214" y="110" width="15" height="62" rx="3"/>
+    </g>
+    <rect x="34" y="112" width="188" height="14" fill="url(#shade)"/>
+  </g>
+  <rect x="34.5" y="112.5" width="187" height="109" rx="17.5" fill="none" stroke="#07080b" stroke-width="2"/>
+
+  <!-- display with an oscillator wave -->
+  <rect x="34" y="34" width="118" height="62" rx="12" fill="#0a0c11"/>
+  <rect x="34.5" y="34.5" width="117" height="61" rx="11.5" fill="none" stroke="#5a6378" stroke-opacity="0.5"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M46 78 L72 50 L72 78 L98 50 L98 78 C108 60 116 52 124 52 C132 52 136 64 140 72" stroke="#2fd1c4" stroke-width="7" opacity="0.6" filter="url(#blur)"/>
+    <path d="M46 78 L72 50 L72 78 L98 50 L98 78 C108 60 116 52 124 52 C132 52 136 64 140 72" stroke="url(#wave)" stroke-width="3.5"/>
+  </g>
+
+  <!-- cutoff knob -->
+  <circle cx="192" cy="64" r="44" fill="url(#glow)"/>
+  <path d="M170.8 85.2 A30 30 0 1 1 216.6 80.6" fill="none" stroke="#0b0d12" stroke-width="6" stroke-linecap="round"/>
+  <path d="M170.8 85.2 A30 30 0 0 1 207 38" fill="none" stroke="#2fd1c4" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="192" cy="64" r="22" fill="#0b0d12"/>
+  <circle cx="192" cy="64" r="19" fill="url(#cap)"/>
+  <line x1="192" y1="64" x2="202" y2="48" stroke="#14171e" stroke-width="4" stroke-linecap="round"/>
+</svg>
