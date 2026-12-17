@@ -1,77 +1,85 @@
 # kcompanion
 
-Polifoniczny syntezator w stylu analogowym, sterowany z klawiatury MIDI; węzeł
-[recordera](https://github.com/sybir6502/recorder) (tak jak acompanion i gcompanion).
+**English** | [Polski](README.pl.md)
+
+A polyphonic analogue-style synthesizer played from a MIDI keyboard; a
+[recorder](https://github.com/sybir6502/recorder) node (like acompanion and gcompanion).
 Linux, JACK (PipeWire).
 
-## Głos
+The app's interface is in Polish; labels below are given in Polish with an English
+translation.
 
-- 3 oscylatory (sinus, trójkąt, piła, prostokąt z PWM), strój: oktawa, półtony, centy;
-  hard sync VCO2 do VCO1, FM VCO1 przez VCO3.
-- Suboscylator (1 lub 2 oktawy w dół), szum biały lub różowy.
-- Mikser, filtr: drabinka 24/12 dB/okt. albo SVF (LP/BP/HP/notch); odcięcie z obwiedni,
-  klawiatury, LFO i siły uderzenia.
-- Wzmacniacz z własną obwiednią ADSR, czułość na siłę uderzenia.
-- LFO (7 kształtów, opóźnione wejście): vibrato, PWM, filtr; vibrato także z kółka
-  modulacji. Pitch bend, portamento, sustain, analogowy dryf stroju.
+## Voice
 
-## Efekty
+- 3 oscillators (sine, triangle, saw, square with PWM), tuning: octave, semitones, cents;
+  hard sync of VCO2 to VCO1, FM of VCO1 by VCO3.
+- Sub-oscillator (1 or 2 octaves down), white or pink noise.
+- Mixer, filter: 24/12 dB/oct ladder or SVF (LP/BP/HP/notch); cutoff from the envelope,
+  keyboard tracking, LFO and velocity.
+- Amplifier with its own ADSR envelope, velocity sensitivity.
+- LFO (7 shapes, delayed onset): vibrato, PWM, filter; vibrato also from the modulation
+  wheel. Pitch bend, portamento, sustain, analogue pitch drift.
 
-Za głosami: trzypasmowy korektor (bas, środek z wyborem częstotliwości, góra), chorus
-stereo (z mono robi szeroki dźwięk), echo (z ping-pongiem) i pogłos, a na wyjściu
-ogranicznik (limiter), który trzyma szczyty poniżej −1 dBFS. Efekty są częścią presetu;
-włączanie i wyłączanie nie trzaska, a echo i pogłos po wyłączeniu wybrzmiewają.
-Lampka „Limiter” w pasku stanu pokazuje, o ile ogranicznik ścisza dźwięk.
+## Effects
 
-Tryby gry: poly (do 16 głosów, liczba ustawiana), mono (ostatnio wciśnięty klawisz,
-legato) i unison (do 8 rozstrojonych głosów na jednym klawiszu).
+After the voices: a three-band equalizer (bass, mid with selectable frequency, treble),
+stereo chorus (turns mono into a wide sound), echo (with ping-pong) and reverb, and on the
+output a limiter that keeps peaks below −1 dBFS. The effects are part of the preset;
+switching them on and off doesn't click, and echo and reverb ring out after being switched
+off. The "Limiter" light in the status bar shows how much the limiter is turning the sound
+down.
 
-## Okno i presety
+Play modes: poly (up to 16 voices, adjustable), mono (last key pressed, legato) and unison
+(up to 8 detuned voices on one key).
 
-Wszystkie gałki patcha, stan (liczba głosów, szczyt poziomu, lampka MIDI), przycisk
-„Cisza” i klawiatura ekranowa: myszą (niżej na klawiszu = głośniej) albo klawiszami
-komputera A W S E D F T G Y H U J K, oktawa: Z / X.
+## Window and presets
 
-Presety fabryczne: Init, Brass, Strings, Bass, Sync lead, Pluck, PWM pad, Unison lead,
-Wind. Własne zapisują się jako JSON w `~/.config/kcompanion/presets/`. Ostatni stan
-(patch i nazwa presetu) jest w `~/.config/kcompanion/config.json`; zapisuje się 2 s po
-zmianie i przy zamknięciu okna.
+All the patch knobs, status (number of voices, peak level, MIDI light), the "Cisza"
+(Silence) button and an on-screen keyboard: with the mouse (lower on the key = louder) or
+with the computer keys A W S E D F T G Y H U J K, octave: Z / X.
 
-## MIDI learn i tempo
+Factory presets: Init, Brass, Strings, Bass, Sync lead, Pluck, PWM pad, Unison lead, Wind.
+Your own are saved as JSON in `~/.config/kcompanion/presets/`. The last state (patch and
+preset name) is in `~/.config/kcompanion/config.json`; it is saved 2 s after a change and
+when the window is closed.
 
-Prawy klik na suwaku → „Ucz MIDI”, potem przekręć gałkę na klawiaturze: od tej chwili
-ten kontroler (CC) kręci suwakiem w całym jego zakresie, a przy nazwie suwaka widać
-numer, np. „Odcięcie · CC74”. Jedna gałka steruje jednym suwakiem. Esc albo „Anuluj”
-przerywa uczenie, „Zapomnij CC…” w tym samym menu usuwa przypisanie. Przypisania
-należą do klawiatury, nie do presetu: są w `config.json`.
+## MIDI learn and tempo
 
-LFO może iść w tempie: pole „Synchro” (od 4 taktów do 1/32, z triolami i 1/8 z kropką)
-zamiast tempa w Hz. Tempo jest w pasku sieci, obok lampki transportu. Po dołączeniu do
-recordera obowiązuje tempo sesji ustawione przez realizatora („Tempo sesji”). Bez
-recordera: gdy klawiatura albo inny program wysyła zegar MIDI, tempo idzie za nim
-(„Zegar MIDI”), a po pół sekundzie ciszy wraca do ustawionego w oknie. LFO każdego głosu startuje od nowa z każdą
-nutą, więc tempo wyznacza jego szybkość, nie położenie w takcie.
+Right-click on a slider → "Ucz MIDI" (Learn MIDI), then turn a knob on the keyboard: from
+then on that controller (CC) moves the slider across its whole range, and the number is
+shown next to the slider's name, e.g. "Odcięcie · CC74" (Cutoff · CC74). One knob controls
+one slider. Esc or "Anuluj" (Cancel) stops learning; "Zapomnij CC…" (Forget CC…) in the same
+menu removes the assignment. Assignments belong to the keyboard, not to the preset: they are
+in `config.json`.
 
-## Węzeł sieciowy
+The LFO can follow the tempo: the "Synchro" (Sync) field (from 4 bars to 1/32, with triplets
+and dotted 1/8) instead of a rate in Hz. The tempo is in the network bar, next to the
+transport light. After joining a recorder, the session tempo set by the engineer applies
+("Tempo sesji", Session tempo). Without a recorder: when the keyboard or another program
+sends MIDI clock, the tempo follows it ("Zegar MIDI", MIDI clock), and after half a second
+of silence it returns to the one set in the window. Each voice's LFO restarts with every
+note, so the tempo sets its speed, not its position in the bar.
 
-Jak gcompanion: kcompanion sam znajduje recordery w sieci lokalnej (pasek u góry okna,
-przycisk „Dołącz”), wysyła do nich swój dźwięk (stereo, na dwie ścieżki konsoli)
-i odbiera miks do odsłuchu. Suwaki „Miks” i „Ja” ustawiają głośność miksu i własnego
-syntezatora w słuchawkach. Lampka transportu pokazuje stan recordera (stop, gra,
-NAGRYWANIE) z zegarem. Nazwa węzła (domyślnie nazwa komputera), ostatnia sesja
-i głośności zapisują się w `config.json`; po ponownym uruchomieniu kcompanion sam
-dołącza do tej samej sesji.
+## Network node
 
-Stan: etap 10h - tempo sesji z recordera. Dalej: próby na prawdziwym sprzęcie.
+Like gcompanion: kcompanion finds recorders on the local network by itself (the bar at the
+top of the window, the "Dołącz" (Join) button), sends them its sound (stereo, to two console
+tracks) and receives the mix for monitoring. The "Miks" (Mix) and "Ja" (Me) sliders set the
+headphone volume of the mix and of your own synthesizer. The transport light shows the
+recorder's state (stop, playing, RECORDING) with a clock. The node name (defaults to the
+computer's name), the last session and the volumes are saved in `config.json`; after a
+restart kcompanion rejoins the same session by itself.
 
-## Uruchomienie
+Status: stage 10h - session tempo from the recorder. Next: trials on real hardware.
+
+## Running
 
 ```bash
 sudo apt install libjack-jackd2-dev pipewire-jack
 ```
 
-Repozytorium recordera musi leżeć obok (`../recorder`), bo stamtąd pochodzą biblioteki
-`dsp` i `netaudio`:
+The recorder repository must sit next to this one (`../recorder`), because the `dsp` and
+`netaudio` libraries come from there:
 
 ```bash
 git clone https://github.com/sybir6502/recorder ../recorder
@@ -81,12 +89,13 @@ git clone https://github.com/sybir6502/recorder ../recorder
 ./install.sh
 ```
 
-Skrypt buduje program i dodaje go do menu programów (z ikoną). Bez instalacji:
+The script builds the app and adds it to the applications menu (with an icon). Without
+installing:
 
 ```bash
 cargo run --release
 ```
 
-Program łączy się sam ze wszystkimi sprzętowymi wejściami MIDI i z pierwszymi dwoma
-wyjściami audio. `cargo run --release -- --headless` gra bez okna i bez sieci (Enter
-kończy), `--no-connect` zostawia porty JACK niepodłączone.
+The app connects by itself to all hardware MIDI inputs and to the first two audio outputs.
+`cargo run --release -- --headless` plays without a window and without networking (Enter
+quits), `--no-connect` leaves the JACK ports unconnected.
